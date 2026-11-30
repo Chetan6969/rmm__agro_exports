@@ -694,6 +694,7 @@ export async function draftDocument(tx: Tx, ctx: RequestContext, key: string, fr
   const [company] = (await tx.select().from(co).where(eq(co.id, companyId))) as Row[];
   if (def.header.some((f) => f.name === 'originCountryId')) header.originCountryId = company?.countryId ?? null;
   if (def.header.some((f) => f.name === 'lutNumber')) header.lutNumber = company?.lutNo ?? null;
+  if (def.header.some((f) => f.name === 'lutDate')) header.lutDate = company?.lutDate ?? null;
   if (def.header.some((f) => f.name === 'bankAccountId')) {
     const b = masterTables.bankAccounts;
     const [bank] = await tx

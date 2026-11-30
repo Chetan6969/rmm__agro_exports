@@ -183,6 +183,13 @@
       "when": 1795871009144,
       "tag": "0025_fob_tick",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796041776485,
+      "tag": "0026_lut_on_invoice",
+      "breakpoints": true
     }
   ]
 }

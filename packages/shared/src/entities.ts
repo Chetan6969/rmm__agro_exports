@@ -155,6 +155,7 @@ export const ENTITY_LIST = [
       { name: 'apedaValidTill', label: 'APEDA valid till', type: 'date' },
       { name: 'fssaiNo', label: 'FSSAI licence no.', type: 'text' },
       { name: 'lutNo', label: 'LUT / Bond no.', type: 'text', upper: true },
+      { name: 'lutDate', label: 'LUT date', type: 'date' },
       { name: 'lutValidTill', label: 'LUT valid till', type: 'date' },
       { name: 'cin', label: 'CIN', type: 'text', upper: true },
       { name: 'baseCurrencyId', label: 'Base currency', type: 'ref', ref: 'currencies', section: 'Defaults' },

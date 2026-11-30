@@ -378,6 +378,19 @@ function render(build: (w: Writer, pdf: Doc) => void, data: PrintData, title: st
  * "23 X 20' FCL SAID TO CONTAIN": the override if set, else built from the chosen container
  * type (master) and the number of containers, else from the container list's sizes.
  */
+/**
+ * "AD230325026009I DATE-28/03/2025" while "Include LUT" is ticked. A blank number / date on the
+ * invoice falls back to the company master's LUT; nothing is printed when neither has a number.
+ */
+function lutRow(doc: Row, company: Row): [string, unknown][] {
+  if (doc.includeLut === false) return [];
+  const no = str(doc.lutNumber).trim() || str(company.lutNo).trim();
+  if (!no) return [];
+  const date = str(doc.lutDate) || (str(doc.lutNumber).trim() ? '' : str(company.lutDate));
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(date);
+  return [['LUT no. & date', m ? `${no.toUpperCase()} DATE-${m[3]}/${m[2]}/${m[1]}` : no.toUpperCase()]];
+}
+
 function saidToContain(doc: Row & { containers?: Row[] }): string {
   const override = str(doc.saidToContain).trim();
   if (override) return override.toUpperCase();
@@ -700,6 +713,7 @@ function commercialInvoice(data: PrintData, descriptions: Map<string, string>) {
           ...(d.proformaInvoiceIdLabel || d.piRefText ? ([['Against PI', d.proformaInvoiceIdLabel || d.piRefText]] as [string, unknown][]) : []),
           ["Buyer's order & date", [d.buyerPoRef, formatDate(d.poDate)].filter(Boolean).join(' / ')],
           ...(on('includeLc') && d.lcNumber ? ([['LC no. & date', [d.lcNumber, formatDate(d.lcDate)].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
+          ...lutRow(d, data.company),
           ['Currency', cur],
         ],
         MIDX,
