@@ -218,7 +218,7 @@ async function orderFile(tx: Tx, ctx: RequestContext, id: string) {
 
   // documents made inside the ERP for this order (each only for users who may view that kind)
   const made: { key: string; label: string; id: string; number: string; date: string; status: string; shipmentId: string | null }[] = [];
-  const collect = async (key: 'productionOrders' | 'commercialInvoices' | 'oceanBills' | 'certificates', label: string, where: SQL) => {
+  const collect = async (key: 'productionOrders' | 'commercialInvoices' | 'oceanBills' | 'certificates' | 'selfSealings', label: string, where: SQL) => {
     if (!can(ctx, `sales.${key}`, 'view')) return [] as string[];
     const h = docTables[key].header;
     const rows = (await tx.select({ id: h.id, number: h.documentNumber, date: h.documentDate, status: h.status }).from(h).where(and(isNull(h.deletedAt), where)).orderBy(asc(h.documentDate))) as { id: string; number: string; date: string; status: string }[];
@@ -234,6 +234,7 @@ async function orderFile(tx: Tx, ctx: RequestContext, id: string) {
   if (ciIds.length) {
     await collect('oceanBills', 'Bill of lading', inArray(docTables.oceanBills.header.commercialInvoiceId, ciIds));
     await collect('certificates', 'Certificate', inArray(docTables.certificates.header.commercialInvoiceId, ciIds));
+    await collect('selfSealings', 'Self sealing', inArray(docTables.selfSealings.header.commercialInvoiceId, ciIds));
   }
 
   const supplierName = async (ids: string[]) => {

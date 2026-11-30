@@ -15,7 +15,7 @@ import {
   childDocs,
   cmp,
   computeTotals,
-  CONTAINER_FIELDS,
+  containerFieldsOf,
   DOC_LIST,
   documentValue,
   freeTextName,
@@ -26,6 +26,7 @@ import {
   lineAmount,
   mul,
   PI_REPORT_FIELDS,
+  sealColumnTitle,
   preCarriageFor,
   round,
   sub,
@@ -96,7 +97,7 @@ function payloadSchema(def: DocDef) {
     tcTemplateId: z.uuid().nullable().optional(),
     content: z.string().trim().min(1, 'Term text is empty').max(4000),
   });
-  const container = buildEntitySchema(asEntity(`${def.key}.containers`, CONTAINER_FIELDS), 'create');
+  const container = buildEntitySchema(asEntity(`${def.key}.containers`, containerFieldsOf(def)), 'create');
   return z.object({
     header,
     // Header-only documents (OBL, certificates) carry no lines.
@@ -309,7 +310,10 @@ function checkContainers(p: ReturnType<typeof parsePayload>) {
     const n = String(c.containerNumber);
     if (seen.has(n)) throw badRequest(`Container ${n} is listed twice`, 'Remove the duplicate row from the container list.');
     seen.add(n);
-    if (cmp(c.grossWeightKg as string, c.netWeightKg as string) < 0) {
+    // kg on the invoice's packing list, MT on the self sealing certificate; blanks are not compared
+    const gross = (c.grossWeightKg ?? c.grossWeightMt) as string | null | undefined;
+    const net = (c.netWeightKg ?? c.netWeightMt) as string | null | undefined;
+    if (gross != null && gross !== '' && net != null && net !== '' && cmp(gross, net) < 0) {
       throw badRequest(`Container ${n}: gross weight is less than net weight`, 'Gross weight includes the bags, so it must be at least the net weight.');
     }
   }
@@ -719,6 +723,7 @@ export async function draftDocument(tx: Tx, ctx: RequestContext, key: string, fr
   if (def.header.some((f) => f.name === 'signatureId')) header.signatureId = await defaultMasterId(masterTables.signatures);
 
   let lines: Row[] = [];
+  let draftContainers: Row[] = [];
   if (from && def.parent) {
     const pdef = resolveDoc(def.parent.doc).def;
     const parent = await loadHeader(tx, pdef, from);
@@ -750,6 +755,28 @@ export async function draftDocument(tx: Tx, ctx: RequestContext, key: string, fr
           .orderBy(desc(obl.createdAt))
           .limit(1)) as Row[];
         if (o) header.oceanBillId = o.id;
+      }
+      // self sealing: the invoice's containers (kg → MT) and the buyer's seal column heading
+      if (def.key === 'selfSealings') {
+        const { containers: pc } = await loadChildren(tx, pdef, from);
+        const mt = (kg: unknown) => (kg === null || kg === undefined || kg === '' ? null : round(divideExact(String(kg), '1000'), 3));
+        draftContainers = pc.map((c) => ({
+          stuffingDate: null,
+          containerNumber: c.containerNumber,
+          sealNumber: c.sealNumber ?? null,
+          netWeightMt: mt(c.netWeightKg),
+          grossWeightMt: mt(c.grossWeightKg),
+          totalBags: c.totalBags ?? null,
+          buyerSealNumber: null,
+        }));
+        const partyId = parent.consigneeId ?? parent.buyerId;
+        let party = String(parent.consigneeIdText || parent.buyerIdText || '');
+        if (isUuid(partyId)) {
+          const cu = masterTables.customers;
+          const [p] = (await tx.select({ name: cu.name }).from(cu).where(eq(cu.id, partyId))) as Row[];
+          party = String(p?.name ?? '') || party;
+        }
+        header.sealColumnTitle = sealColumnTitle(party);
       }
     } else {
       const used = await allocatedByLine(tx, def, from);
@@ -826,7 +853,7 @@ export async function draftDocument(tx: Tx, ctx: RequestContext, key: string, fr
   }
   await refLabels(tx, def.header, [header]);
   lines = lines.map((l) => ({ ...l, amount: lineAmount(l) }));
-  return { ...header, lines, terms, containers: [] };
+  return { ...header, lines, terms, containers: draftContainers };
 }
 
 /** a ÷ b at 12 decimals (b > 0), for proportional splits. */

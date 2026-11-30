@@ -1,7 +1,8 @@
-import { businessDate, DOC_LIST, getDoc } from '@rmm/shared';
+import { businessDate, containerFieldsOf, DOC_LIST, getDoc } from '@rmm/shared';
 import type { FastifyInstance } from 'fastify';
 import { can, inTenantTx, requireCtx, requirePerm } from '../../core/context.js';
-import { notFound } from '../../core/errors.js';
+import { badRequest, notFound } from '../../core/errors.js';
+import { config } from '../../config.js';
 import { numberFormat } from '../numbering.js';
 import {
   createDocument,
@@ -19,6 +20,7 @@ import {
   type DocListQuery,
 } from './documents.service.js';
 import { documentPdf } from './pdf.js';
+import { readContainerSheet } from './container-import.js';
 
 type P = { doc: string; id: string };
 
@@ -60,6 +62,19 @@ export async function documentRoutes(app: FastifyInstance) {
   app.get<{ Params: P; Querystring: { from?: string; shipment?: string } }>('/documents/:doc/draft', async (req) => {
     const ctx = requireCtx(req);
     return inTenantTx(ctx, (tx) => draftDocument(tx, ctx, req.params.doc, req.query.from || undefined, req.query.shipment || undefined));
+  });
+
+  /** Read a container list from an uploaded Excel / CSV sheet; the rows go back to the form (nothing is saved). */
+  app.post<{ Params: P }>('/documents/:doc/containers/import', async (req) => {
+    const ctx = requireCtx(req);
+    const def = getDoc(req.params.doc);
+    if (!def || !def.containers) throw notFound(`Unknown document type ${req.params.doc}`);
+    if (!can(ctx, def.module, 'create') && !can(ctx, def.module, 'edit')) requirePerm(ctx, def.module, 'edit');
+    const part = await req.file({ limits: { fileSize: config.maxUploadBytes, files: 1 } });
+    if (!part) throw badRequest('No file was received', 'Choose the Excel file and upload it again.');
+    const buf = await part.toBuffer();
+    if (part.file.truncated) throw badRequest(`The file is larger than ${config.maxUploadBytes / 1024 / 1024} MB`, 'Remove extra sheets or images and upload it again.');
+    return readContainerSheet(buf, containerFieldsOf(def));
   });
 
   /** Fixed prefix / suffix of this document type's number for a date, and the next running number. */

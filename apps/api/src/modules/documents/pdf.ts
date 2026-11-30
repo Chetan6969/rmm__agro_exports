@@ -289,7 +289,11 @@ class Writer {
       pdf.font('Helvetica-Bold').fontSize(8).fillColor(DARK).text(str(company.signatoryName), x, sy, { width: w, align: 'center' });
       sy = pdf.y;
     }
-    pdf.font('Helvetica').fontSize(7.5).fillColor(GRAY).text(str(company.signatoryDesignation) || 'Authorised Signatory', x, sy, { width: w, align: 'center' });
+    const designation = str(company.signatoryDesignation) || 'Authorised Signatory';
+    // a signatory named "Authorised Signatory" should not print the same words twice
+    if (designation.trim().toLowerCase() !== str(company.signatoryName).trim().toLowerCase()) {
+      pdf.font('Helvetica').fontSize(7.5).fillColor(GRAY).text(designation, x, sy, { width: w, align: 'center' });
+    }
     return pdf.y;
   }
 
@@ -375,10 +379,6 @@ function render(build: (w: Writer, pdf: Doc) => void, data: PrintData, title: st
 }
 
 /**
- * "23 X 20' FCL SAID TO CONTAIN": the override if set, else built from the chosen container
- * type (master) and the number of containers, else from the container list's sizes.
- */
-/**
  * "AD230325026009I DATE-28/03/2025" while "Include LUT" is ticked. A blank number / date on the
  * invoice falls back to the company master's LUT; nothing is printed when neither has a number.
  */
@@ -391,6 +391,10 @@ function lutRow(doc: Row, company: Row): [string, unknown][] {
   return [['LUT no. & date', m ? `${no.toUpperCase()} DATE-${m[3]}/${m[2]}/${m[1]}` : no.toUpperCase()]];
 }
 
+/**
+ * "23 X 20' FCL SAID TO CONTAIN": the override if set, else built from the chosen container
+ * type (master) and the number of containers, else from the container list's sizes.
+ */
 function saidToContain(doc: Row & { containers?: Row[] }): string {
   const override = str(doc.saidToContain).trim();
   if (override) return override.toUpperCase();
@@ -903,10 +907,8 @@ export async function documentPdf(tx: Tx, ctx: RequestContext, key: string, id: 
   if (data.def.key === 'oceanBills') {
     return { filename: `OBL_${safe}.pdf`, body: await oceanBill(data) };
   }
-  if (data.def.key === 'certificates') {
+  if (data.def.key === 'certificates' || data.def.key === 'selfSealings') {
     const d = data.doc;
-    const [tpl] = (await tx.select().from(masterTables.certificateTemplates).where(eq(masterTables.certificateTemplates.id, d.certificateTemplateId as string))) as Row[];
-    const obl = typeof d.oceanBillId === 'string' ? await getDocument(tx, ctx, 'oceanBills', d.oceanBillId, 'print').catch(() => null) : null;
     const ci = typeof d.commercialInvoiceId === 'string' ? await getDocument(tx, ctx, 'commercialInvoices', d.commercialInvoiceId, 'print').catch(() => null) : null;
     // Certificates print exactly like the commercial invoice: company logo top-right, company footer,
     // and the chosen signature — no full-width letterhead banner.
@@ -916,6 +918,11 @@ export async function documentPdf(tx: Tx, ctx: RequestContext, key: string, id: 
     if (sgRow?.signatoryName) {
       data.company = { ...data.company, signatoryName: sgRow.signatoryName, signatoryDesignation: sgRow.signatoryDesignation ?? data.company.signatoryDesignation };
     }
+    if (data.def.key === 'selfSealings') {
+      return { filename: `Self_Sealing_${safe}.pdf`, body: await selfSealing(data, (ci as Row | null) ?? null) };
+    }
+    const [tpl] = (await tx.select().from(masterTables.certificateTemplates).where(eq(masterTables.certificateTemplates.id, d.certificateTemplateId as string))) as Row[];
+    const obl = typeof d.oceanBillId === 'string' ? await getDocument(tx, ctx, 'oceanBills', d.oceanBillId, 'print').catch(() => null) : null;
     const title = str(tpl?.title) || str(d.certificateTemplateIdLabel) || 'CERTIFICATE';
     return { filename: `${title.replace(/[^A-Za-z0-9-]+/g, '_')}_${safe}.pdf`, body: await certificate(data, tpl ?? null, certContext(data, obl as Row | null, ci as Row | null)) };
   }
@@ -1116,5 +1123,113 @@ function certificate(data: PrintData, tpl: Row | null, ctx: Record<string, strin
     },
     data,
     title.toUpperCase(),
+  );
+}
+
+// ------------------------------------------------------------------ self sealing of export goods
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "2026-02-14" → "14-Feb-26" (short) or "14-FEB-2026" (long, for the declaration). */
+function dmy(v: unknown, long = false): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(str(v));
+  if (!m) return str(v);
+  const mon = MON[Number(m[2]) - 1] ?? m[2];
+  return long ? `${m[3]}-${mon.toUpperCase()}-${m[1]}` : `${m[3]}-${mon}-${m[1].slice(2)}`;
+}
+
+/**
+ * Self sealing declaration (CBEC circular F.No 450/08/2015 Cus. IV) for one commercial invoice:
+ * the standard certificate paragraph, then one row per container (stuffing date, RFID e-seal,
+ * weights in MT, bags, the buyer's seal) with a total row, and the signature.
+ */
+function selfSealing(data: PrintData, ci: Row | null): Promise<Buffer> {
+  const d = data.doc;
+  const containers = (d.containers as Row[]) ?? [];
+  const invNo = str(ci?.documentNumber) || str(d.commercialInvoiceIdLabel);
+  const invDate = dmy(ci?.documentDate, true);
+  const dots = '........';
+  return render(
+    (w) => {
+      const { pdf } = w;
+      // declaration paragraph, the invoice references in bold
+      const parts: [string, boolean][] = [
+        [`As per circular no ${str(d.circularNo).trim() || dots} Customs Dated ${d.circularDate ? dmy(d.circularDate, true) : dots} of Central Board of Excise & Customs, Department of Revenue, Ministry of Finance F.No 450/08/2015 Cus. IV, New Delhi. "Certified that the description and value of the goods covered by the `, false],
+        [`Invoice No: ${invNo}${invDate ? ` DATE ${invDate}` : ''} `, true],
+        ['Have been checked by me and the goods have been packed and sealed with one time lock seal under my supervision" Invoice :- ', false],
+        [invNo, true],
+      ];
+      pdf.fillColor(DARK).fontSize(9.5);
+      pdf.x = LEFT;
+      pdf.y = w.y;
+      parts.forEach(([t, bold], i) => pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').text(t, { width: RIGHT - LEFT, align: 'justify', lineGap: 2.5, continued: i < parts.length - 1 }));
+      w.y = pdf.y + 14;
+
+      // bordered table
+      const heads = ['S.N.', 'Date of stuffing', 'Container no.', 'RFID', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', str(d.sealColumnTitle).trim() || "BUYER'S SEAL NO."];
+      const widths = [26, 62, 82, 78, 58, 60, 58, RIGHT - LEFT - (26 + 62 + 82 + 78 + 58 + 60 + 58)];
+      const xs = widths.reduce<number[]>((acc, _w, i) => [...acc, i ? acc[i - 1] + widths[i - 1] : LEFT], []);
+      const align = (i: number): 'left' | 'center' | 'right' => (i >= 4 && i <= 6 ? 'right' : 'center');
+      const row = (cells: string[], bold: boolean, fill?: string) => {
+        pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
+        const h = Math.max(15, ...cells.map((t, i) => pdf.heightOfString(t, { width: widths[i] - 6 }) + 6));
+        if (w.y + h > BOTTOM) {
+          pdf.addPage();
+          w.header(true);
+          header();
+          pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
+        }
+        if (fill) pdf.rect(LEFT, w.y, RIGHT - LEFT, h).fill(fill);
+        pdf.fillColor(DARK);
+        cells.forEach((t, i) => {
+          pdf.rect(xs[i], w.y, widths[i], h).lineWidth(0.5).stroke('#555555');
+          pdf.fillColor(DARK).text(t, xs[i] + 3, w.y + 3.5, { width: widths[i] - 6, align: align(i) });
+        });
+        w.y += h;
+      };
+      const header = () => row(heads, true, '#eef2f7');
+      header();
+      let bags = 0;
+      containers.forEach((c, i) => {
+        bags += Number(c.totalBags) || 0;
+        row(
+          [
+            String(i + 1),
+            dmy(c.stuffingDate),
+            str(c.containerNumber),
+            str(c.sealNumber),
+            c.netWeightMt == null || c.netWeightMt === '' ? '' : formatAmount(str(c.netWeightMt), 3),
+            c.grossWeightMt == null || c.grossWeightMt === '' ? '' : formatAmount(str(c.grossWeightMt), 3),
+            c.totalBags == null || c.totalBags === '' ? '' : `${c.totalBags} Bag`,
+            str(c.buyerSealNumber),
+          ],
+          false,
+        );
+      });
+      const sum = (k: string) => formatAmount(add(containers.map((c) => (c[k] == null || c[k] === '' ? '0' : str(c[k]))), 3), 3);
+      // total row: label across the first four columns
+      pdf.font('Helvetica-Bold').fontSize(8.5);
+      if (w.y + 16 > BOTTOM) {
+        pdf.addPage();
+        w.header(true);
+      }
+      const span = widths[0] + widths[1] + widths[2] + widths[3];
+      pdf.rect(LEFT, w.y, span, 16).lineWidth(0.5).stroke('#555555');
+      pdf.fillColor(DARK).text('TOTAL', LEFT, w.y + 4, { width: span, align: 'center' });
+      [sum('netWeightMt'), sum('grossWeightMt'), `${bags} Bag`, ''].forEach((t, j) => {
+        const i = j + 4;
+        pdf.rect(xs[i], w.y, widths[i], 16).lineWidth(0.5).stroke('#555555');
+        pdf.fillColor(DARK).text(t, xs[i] + 3, w.y + 4, { width: widths[i] - 6, align: align(i) });
+      });
+      w.y += 26;
+
+      if (str(d.remark).trim()) {
+        w.ensure(30);
+        pdf.font('Helvetica').fontSize(9).fillColor(GRAY).text(str(d.remark), LEFT, w.y, { width: RIGHT - LEFT });
+        w.y = pdf.y + 10;
+      }
+      w.ensure(110);
+      w.y = w.signature(RIGHT - 210, 210, w.y + 6);
+    },
+    data,
+    'SELF SEALING OF EXPORT GOODS',
   );
 }

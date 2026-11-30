@@ -19,7 +19,7 @@ import {
   type AnyPgColumn,
   type PgColumnBuilderBase,
 } from 'drizzle-orm/pg-core';
-import { CONTAINER_FIELDS } from '@rmm/shared';
+import { containerFieldsOf } from '@rmm/shared';
 import { id, recordColumns } from './columns.js';
 import { column as masterColumn, masterTables, snake, type AnyTable } from './masters.js';
 import type { FieldDef } from '@rmm/shared';
@@ -107,7 +107,7 @@ for (const def of DOC_LIST) {
   let containers: AnyTable | null = null;
   if (def.containers) {
     const containerCols: Record<string, PgColumnBuilderBase> = {};
-    for (const f of CONTAINER_FIELDS) containerCols[f.name] = masterColumn(f);
+    for (const f of containerFieldsOf(def)) containerCols[f.name] = masterColumn(f);
     containers = childTable(`${def.table.replace(/s$/, '')}_containers`, header, containerCols);
   }
   docTables[def.key] = { header, lines, terms, containers };
@@ -134,3 +134,5 @@ export const commercialInvoiceTerms = docTables.commercialInvoices.terms;
 export const commercialInvoiceContainers = docTables.commercialInvoices.containers!;
 export const oceanBills = docTables.oceanBills.header;
 export const certificates = docTables.certificates.header;
+export const selfSealings = docTables.selfSealings.header;
+export const selfSealingContainers = docTables.selfSealings.containers!;

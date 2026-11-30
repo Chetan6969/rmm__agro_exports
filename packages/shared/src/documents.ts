@@ -8,7 +8,7 @@
 import type { FieldDef } from './entities.js';
 import { add, computeShippingCharges, INCOTERMS, mul, round, sub, type DecimalInput } from './money.js';
 
-export type DocKey = 'proformaInvoices' | 'productionOrders' | 'commercialInvoices' | 'oceanBills' | 'certificates';
+export type DocKey = 'proformaInvoices' | 'productionOrders' | 'commercialInvoices' | 'oceanBills' | 'certificates' | 'selfSealings';
 
 export interface TotalDef {
   name: string;
@@ -42,6 +42,8 @@ export interface DocDef {
   totals: TotalDef[];
   /** Commercial invoices carry the container list for the packing list. */
   containers?: boolean;
+  /** Columns of this document's container list (default CONTAINER_FIELDS). */
+  containerFields?: FieldDef[];
   /** A header-only letter document rendered from a certificate template (no lines/totals/terms). */
   letter?: boolean;
 }
@@ -100,6 +102,23 @@ const commercial: FieldDef[] = [
   { name: 'paymentTermId', label: 'Payment term', type: 'ref', ref: 'paymentTerms' },
   { name: 'paymentTerms', label: 'Payment terms (printed)', type: 'textarea', span: 2, help: 'Filled from the payment term master; edit for this document' },
 ];
+
+/** Container columns of the self sealing certificate (weights in MT, as printed). */
+export const SELF_SEALING_CONTAINER_FIELDS: FieldDef[] = [
+  { name: 'stuffingDate', label: 'Date of stuffing', type: 'date' },
+  { name: 'containerNumber', label: 'Container no.', type: 'text', upper: true, required: true, maxLength: 32 },
+  { name: 'sealNumber', label: 'RFID (e-seal) no.', type: 'text', upper: true, maxLength: 32 },
+  { name: 'netWeightMt', label: 'Net wt (MT)', type: 'decimal', precision: 12, scale: 3 },
+  { name: 'grossWeightMt', label: 'Gross wt (MT)', type: 'decimal', precision: 12, scale: 3 },
+  { name: 'totalBags', label: 'Total bags', type: 'integer' },
+  { name: 'buyerSealNumber', label: "Buyer's seal no.", type: 'text', upper: true, maxLength: 32 },
+];
+
+/** Buyer's seal column heading from the party name: "Al Maha For General Trading" → "AL MAHA SEAL NO.". */
+export function sealColumnTitle(party: unknown): string {
+  const words = String(party ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 2).join(' ').toUpperCase();
+  return words ? `${words} SEAL NO.` : "BUYER'S SEAL NO.";
+}
 
 /** Pre-carriage mode: ROAD / RAIL listed in the box; any other mode can be typed. */
 const preCarriageBy: FieldDef = {
@@ -502,6 +521,38 @@ export const DOC_LIST: DocDef[] = [
     lines: [],
     totals: [],
   },
+  // -------------------------------------------------------------- Self sealing of export goods (per container)
+  // A declaration against a commercial invoice listing every container sealed under self-sealing
+  // (stuffing date, RFID e-seal, weights, bags, buyer's seal). Containers come from the invoice,
+  // can be typed, or read from an Excel sheet.
+  {
+    key: 'selfSealings',
+    label: 'Self sealing certificate',
+    plural: 'Self sealing certificates',
+    short: 'Self sealing',
+    table: 'self_sealings',
+    module: 'sales.selfSealings',
+    numbering: 'self_sealing',
+    statuses: ['ISSUED', CANCELLED],
+    defaultStatus: 'ISSUED',
+    parent: { doc: 'commercialInvoices', field: 'commercialInvoiceId' },
+    letter: true,
+    containers: true,
+    containerFields: SELF_SEALING_CONTAINER_FIELDS,
+    header: [
+      docNumber('Self sealing ref.'),
+      docDate,
+      status(['ISSUED', CANCELLED], 'ISSUED'),
+      { name: 'commercialInvoiceId', label: 'Against commercial invoice', type: 'doc', ref: 'commercialInvoices', required: true, list: true, help: 'Invoice no. & date and the containers are taken from this invoice' },
+      { name: 'circularNo', label: 'Customs circular no.', type: 'text', maxLength: 64, section: 'Declaration', help: 'Blank prints "........" to fill by hand' },
+      { name: 'circularDate', label: 'Circular date', type: 'date' },
+      { name: 'sealColumnTitle', label: "Buyer's seal column heading", type: 'text', upper: true, maxLength: 40, help: 'e.g. AL MAHA SEAL NO. — filled from the buyer' },
+      { name: 'signatureId', label: 'Signature', type: 'ref', ref: 'signatures', allowCreate: true, noFreeText: true },
+      { name: 'remark', label: 'Remark (printed under the table)', type: 'textarea', span: 2 },
+    ],
+    lines: [],
+    totals: [],
+  },
 ];
 
 /** Name of the hidden free-text companion of a document 'ref' field ("buyerId" → "buyerIdText"). */
@@ -534,6 +585,9 @@ export function getDoc(key: string): DocDef | undefined {
 
 /** Child documents generated against this one (e.g. production orders of a PI). */
 export const childDocs = (key: DocKey) => DOC_LIST.filter((d) => d.parent?.doc === key);
+
+/** Container columns of a document (its own list, else the invoice's packing-list columns). */
+export const containerFieldsOf = (def: DocDef): FieldDef[] => def.containerFields ?? CONTAINER_FIELDS;
 
 export const CONTAINER_FIELDS: FieldDef[] = [
   { name: 'containerNumber', label: 'Container no.', type: 'text', upper: true, required: true, maxLength: 32 },

@@ -3,7 +3,7 @@ import {
   childDocs,
   computeTotals,
   containerCount,
-  CONTAINER_FIELDS,
+  containerFieldsOf,
   DOCS,
   formatAmount,
   getDoc,
@@ -23,7 +23,7 @@ import {
   type LiveRatesResponse,
 } from '@rmm/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowLeft, ArrowUp, FileText, History, Lock, Package, Pencil, Plus, Printer, Save, Ship, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, FileSpreadsheet, FileText, History, Lock, Package, Pencil, Plus, Printer, Save, Ship, Trash2, Unlock } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
@@ -323,7 +323,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
       return x;
     });
     body.terms = terms.filter((t) => t.content.trim()).map((t) => ({ tcTemplateId: t.tcTemplateId, content: t.content }));
-    body.containers = containers.map((c) => Object.fromEntries(CONTAINER_FIELDS.map((f) => [f.name, c[f.name]])));
+    body.containers = containers.map((c) => Object.fromEntries(containerFieldsOf(def).map((f) => [f.name, c[f.name] === '' ? null : c[f.name]])));
     if (!isNew) body.version = record!.version;
     return body;
   };
@@ -473,7 +473,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
                 <Button icon={<Printer className="size-3.5" />} onClick={() => openPdf('pdf')} shortcut="mod+p">
                   Print PDF
                 </Button>
-                {def.containers && (
+                {def.key === 'commercialInvoices' && (
                   <Button icon={<Package className="size-3.5" />} onClick={() => openPdf('packing-list.pdf')}>
                     Packing list
                   </Button>
@@ -588,8 +588,8 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
           )}
 
           {def.containers && (
-            <Section title={`Containers (${containers.length}) · for the packing list`}>
-              <ContainersEditor rows={containers} readOnly={readOnly} totalNetMt={totals?.totalQuantityMt} update={(fn) => (setContainers(fn), touch())} />
+            <Section title={`Containers (${containers.length})${def.key === 'commercialInvoices' ? ' · for the packing list' : ''}`}>
+              <ContainersEditor def={def} rows={containers} readOnly={readOnly} totalNetMt={totals?.totalQuantityMt} update={(fn) => (setContainers(fn), touch())} />
             </Section>
           )}
 
@@ -1221,12 +1221,66 @@ function TermsEditor({ def, terms, readOnly, update }: { def: DocDef; terms: Ter
   );
 }
 
-// ---------------------------------------------------------------- containers
-function ContainersEditor({ rows, readOnly, totalNetMt, update }: { rows: Container[]; readOnly: boolean; totalNetMt?: string; update: (fn: (r: Container[]) => Container[]) => void }) {
+/// ---------------------------------------------------------------- containers
+/**
+ * The document's container list (its own columns: the invoice's packing list, or the self sealing
+ * register). Rows can be typed, removed, or read from an Excel sheet ("Upload Excel" fills an empty
+ * list; on a filled one the same container no. is updated and new ones are added).
+ */
+function ContainersEditor({
+  def,
+  rows,
+  readOnly,
+  totalNetMt,
+  update,
+}: {
+  def: DocDef;
+  rows: Container[];
+  readOnly: boolean;
+  totalNetMt?: string;
+  update: (fn: (r: Container[]) => Container[]) => void;
+}) {
+  const fields = containerFieldsOf(def);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
   const set = (i: number, name: string, v: string) => update((rs) => rs.map((r, j) => (j === i ? { ...r, [name]: v } : r)));
   const sum = (name: string, scale: number) => safe(() => add(rows.map((r) => (isDecimal(String(r[name] ?? '')) ? String(r[name]) : '0')), scale));
-  const netKg = sum('netWeightKg', 3);
-  const mismatch = totalNetMt && rows.length && netKg !== '—' && round(mul(totalNetMt, '1000', 3), 3) !== netKg;
+  const hasKg = fields.some((f) => f.name === 'netWeightKg');
+  const netKg = hasKg ? sum('netWeightKg', 3) : '—';
+  const mismatch = hasKg && totalNetMt && rows.length && netKg !== '—' && round(mul(totalNetMt, '1000', 3), 3) !== netKg;
+  const blank = (): Container => ({ _key: key(), ...Object.fromEntries(fields.filter((f) => f.default !== undefined).map((f) => [f.name, f.default])) });
+  const firstSum = fields.findIndex((f) => f.type === 'decimal' || f.type === 'integer');
+
+  const importSheet = async (file: File) => {
+    setImporting(true);
+    try {
+      const res = await api.upload<{ rows: Values[]; columns: string[]; skipped: number }>(`/documents/${def.key}/containers/import`, file);
+      const incoming = res.rows.map((r) => ({ ...r, _key: key() }) as Container);
+      update((rs) => {
+        const kept = rs.filter((r) => String(r.containerNumber ?? '').trim());
+        if (!kept.length) return incoming;
+        // same container no. → take the sheet's values; new ones are added at the end
+        const byNo = new Map(incoming.map((r) => [String(r.containerNumber).toUpperCase(), r]));
+        const merged = kept.map((r) => {
+          const no = String(r.containerNumber).toUpperCase();
+          const n = byNo.get(no);
+          if (!n) return r;
+          byNo.delete(no);
+          return { ...r, ...Object.fromEntries(Object.entries(n).filter(([k, v]) => k !== '_key' && v !== null && v !== '')) } as Container;
+        });
+        return [...merged, ...byNo.values()];
+      });
+      toast.success(`${res.rows.length} container${res.rows.length === 1 ? '' : 's'} read from ${file.name}`, {
+        description: `Columns: ${res.columns.join(', ')}${res.skipped ? ` · ${res.skipped} other row${res.skipped === 1 ? '' : 's'} skipped` : ''}`,
+      });
+    } catch (e) {
+      showError(e);
+    } finally {
+      setImporting(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
   return (
     <div className="space-y-2">
       {rows.length > 0 && (
@@ -1234,8 +1288,9 @@ function ContainersEditor({ rows, readOnly, totalNetMt, update }: { rows: Contai
           <table className="w-full min-w-[640px] text-[13px]">
             <thead>
               <tr className="text-left text-[11.5px] text-slate-500 uppercase">
-                {CONTAINER_FIELDS.map((f) => (
-                  <th key={f.name} className="py-1 pr-2 font-medium">
+                <th className="py-1 pr-2 font-medium">#</th>
+                {fields.map((f) => (
+                  <th key={f.name} className={`py-1 pr-2 font-medium ${f.type === 'decimal' || f.type === 'integer' ? 'text-right' : ''}`}>
                     {f.label}
                   </th>
                 ))}
@@ -1245,7 +1300,8 @@ function ContainersEditor({ rows, readOnly, totalNetMt, update }: { rows: Contai
             <tbody>
               {rows.map((r, i) => (
                 <tr key={r._key}>
-                  {CONTAINER_FIELDS.map((f) => (
+                  <td className="py-0.5 pr-2 text-slate-400 tabular-nums">{i + 1}</td>
+                  {fields.map((f) => (
                     <td key={f.name} className="py-0.5 pr-2">
                       {f.type === 'select' ? (
                         <select className="field-input" disabled={readOnly} value={String(r[f.name] ?? f.default ?? '')} onChange={(e) => set(i, f.name, e.target.value)} aria-label={f.label}>
@@ -1255,9 +1311,10 @@ function ContainersEditor({ rows, readOnly, totalNetMt, update }: { rows: Contai
                         </select>
                       ) : (
                         <input
-                          className={`field-input ${f.upper ? 'uppercase' : ''} ${f.type !== 'text' ? 'text-right tabular-nums' : ''}`}
+                          className={`field-input ${f.upper ? 'uppercase' : ''} ${f.type === 'decimal' || f.type === 'integer' ? 'text-right tabular-nums' : ''}`}
                           disabled={readOnly}
-                          inputMode={f.type === 'text' ? undefined : 'decimal'}
+                          type={f.type === 'date' ? 'date' : 'text'}
+                          inputMode={f.type === 'decimal' ? 'decimal' : f.type === 'integer' ? 'numeric' : undefined}
                           value={String(r[f.name] ?? '')}
                           onChange={(e) => set(i, f.name, f.upper ? e.target.value.toUpperCase() : e.target.value)}
                           aria-label={f.label}
@@ -1271,12 +1328,14 @@ function ContainersEditor({ rows, readOnly, totalNetMt, update }: { rows: Contai
             </tbody>
             <tfoot>
               <tr className="text-[12.5px] font-medium text-slate-700">
-                <td colSpan={3} className="pt-1">
-                  Total
+                <td colSpan={Math.max(1, firstSum + 1)} className="pt-1">
+                  Total ({rows.length})
                 </td>
-                <td className="pt-1 pr-2 text-right tabular-nums">{sum('totalBags', 0)}</td>
-                <td className="pt-1 pr-2 text-right tabular-nums">{netKg}</td>
-                <td className="pt-1 pr-2 text-right tabular-nums">{sum('grossWeightKg', 3)}</td>
+                {fields.slice(Math.max(0, firstSum)).map((f) => (
+                  <td key={f.name} className="pt-1 pr-2 text-right tabular-nums">
+                    {f.type === 'decimal' ? sum(f.name, f.scale ?? 3) : f.type === 'integer' ? sum(f.name, 0) : ''}
+                  </td>
+                ))}
                 <td />
               </tr>
             </tfoot>
@@ -1285,9 +1344,27 @@ function ContainersEditor({ rows, readOnly, totalNetMt, update }: { rows: Contai
       )}
       {mismatch && <div className="text-[12px] text-amber-700">Container net weight ({netKg} kg) differs from the invoice net weight ({round(mul(totalNetMt!, '1000', 3), 3)} kg).</div>}
       {!readOnly && (
-        <Button icon={<Plus className="size-3.5" />} onClick={() => update((rs) => [...rs, { _key: key(), containerSize: '20FT' }])}>
-          Add container
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button icon={<Plus className="size-3.5" />} onClick={() => update((rs) => [...rs, blank()])}>
+            Add container
+          </Button>
+          <Button icon={<FileSpreadsheet className="size-3.5" />} disabled={importing} onClick={() => fileRef.current?.click()}>
+            {importing ? 'Reading…' : 'Upload Excel'}
+          </Button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".xlsx,.xls,.xlsm,.csv"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void importSheet(file);
+            }}
+          />
+          <span className="text-[11.5px] text-slate-400">
+            Excel with a heading row: Container no., {fields.filter((f) => f.name !== 'containerNumber').map((f) => f.label).join(', ')}
+          </span>
+        </div>
       )}
     </div>
   );
