@@ -48,6 +48,41 @@ export function useSidebarCollapsed() {
   return { collapsed, toggle };
 }
 
+const NAV_W = { min: 180, max: 480, dflt: 240 };
+const clampW = (w: number) => Math.round(Math.min(NAV_W.max, Math.max(NAV_W.min, w)));
+
+/** Width of the expanded desktop sidebar: drag its right edge, remembered per browser. */
+function useSidebarWidth() {
+  const [width, setWidth] = useState(() => clampW(Number(read('nav.width', NAV_W.dflt)) || NAV_W.dflt));
+  const [dragging, setDragging] = useState(false);
+  const set = (w: number) => {
+    const c = clampW(w);
+    setWidth(c);
+    write('nav.width', c);
+  };
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    setDragging(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const move = (ev: PointerEvent) => setWidth(clampW(startW + ev.clientX - startX));
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setDragging(false);
+      set(startW + ev.clientX - startX);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  return { width, dragging, set, startDrag };
+}
+
 const under = (item: NavItem, path: string) => (item.path === '/' ? path === '/' : path === item.path || path.startsWith(`${item.path}/`));
 /** The most specific screen wins: on /freight/mailbox only "My mailbox" is active, not "Enquiries" too. */
 const isActive = (item: NavItem, path: string) => under(item, path) && !NAV.some((o) => o.path.length > item.path.length && under(o, path));
@@ -91,6 +126,7 @@ export function Sidebar({
 
   const [flyout, setFlyout] = useState<{ group: string; top: number } | null>(null);
   useEffect(() => setFlyout(null), [pathname, collapsed]);
+  const nav = useSidebarWidth();
 
   if (!session) return null;
   const home = items.find((i) => i.id === 'home')!;
@@ -128,10 +164,32 @@ export function Sidebar({
     <aside
       id="main-nav"
       aria-label="Main navigation"
-      className={`flex shrink-0 flex-col border-r print:hidden ${companyTone(session.activeCompany?.code).panel} text-slate-300 transition-[width] duration-200 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-72 max-md:shadow-2xl max-md:transition-transform ${
+      style={{ '--nav-w': `${nav.width}px` } as React.CSSProperties}
+      className={`relative flex shrink-0 flex-col border-r print:hidden ${companyTone(session.activeCompany?.code).panel} text-slate-300 ${nav.dragging ? '' : 'transition-[width] duration-200'} max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-72 max-md:shadow-2xl max-md:transition-transform ${
         drawerOpen ? '' : 'max-md:-translate-x-full'
-      } ${rail ? 'md:w-[60px]' : 'md:w-60'}`}
+      } ${rail ? 'md:w-[60px]' : 'md:w-(--nav-w)'}`}
     >
+      {!rail && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={NAV_W.min}
+          aria-valuemax={NAV_W.max}
+          aria-valuenow={nav.width}
+          tabIndex={0}
+          title="Drag to make the sidebar wider or narrower (double-click to reset)"
+          onPointerDown={nav.startDrag}
+          onDoubleClick={() => nav.set(NAV_W.dflt)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault();
+              nav.set(nav.width + (e.key === 'ArrowRight' ? 16 : -16));
+            }
+          }}
+          className={`absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize outline-none max-md:hidden after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:transition-colors hover:after:bg-white/30 focus-visible:after:bg-white/50 ${nav.dragging ? 'after:bg-white/40' : ''}`}
+        />
+      )}
       {/* brand + collapse */}
       <div className={`flex h-12 items-center gap-2 border-b border-white/5 ${rail ? 'justify-center px-0' : 'px-3'}`}>
         {!rail && (
