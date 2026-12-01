@@ -392,20 +392,17 @@ function lutRow(doc: Row, company: Row): [string, unknown][] {
 }
 
 /**
- * "23 X 20' FCL SAID TO CONTAIN": the override if set, else built from the chosen container
- * type (master) and the number of containers, else from the container list's sizes.
+ * "23 X 20' FCL SAID TO CONTAIN", from the number of containers and the container size
+ * (20 or 40 ft, 20 by default).
  */
 function saidToContain(doc: Row & { containers?: Row[] }): string {
-  const override = str(doc.saidToContain).trim();
-  if (override) return override.toUpperCase();
   const containers = (doc.containers as Row[]) ?? [];
   // Use the editable "No. of containers" box if filled; otherwise the count worked out from
   // each packing's weight and its per-container capacity; otherwise the packing-list count.
   const manual = Number(doc.noOfContainers);
   const count = (manual > 0 ? manual : containerCount((doc.lines as Row[]) ?? [])) || containers.length;
-  const typeLabel = str(doc.containerTypeIdLabel).trim();
-  if (typeLabel) return `${count ? `${count} X ` : ''}${typeLabel} SAID TO CONTAIN`.toUpperCase();
-  return count ? `${count} X 20' FCL SAID TO CONTAIN` : '';
+  const feet = /40/.test(str(doc.containerSize)) ? 40 : 20;
+  return count ? `${count} X ${feet}' FCL SAID TO CONTAIN` : '';
 }
 
 /**

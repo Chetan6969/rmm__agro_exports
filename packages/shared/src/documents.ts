@@ -378,9 +378,8 @@ export const DOC_LIST: DocDef[] = [
       ...shippingRoute.map((f) => (f.name === 'finalDestination' ? { ...f, hidden: true } : f)),
       preCarriageBy,
       placeOfPreReceipt,
-      { name: 'containerTypeId', label: 'Container type (said to contain)', type: 'ref', ref: 'containerTypes', allowCreate: true, help: 'Printed as "<no. of containers> X <type> SAID TO CONTAIN"' },
       { name: 'noOfContainers', label: 'No. of containers', type: 'integer', help: "Auto-filled from each packing's container load and net weight — change it if the count should differ" },
-      { name: 'saidToContain', label: 'Said to contain (override)', type: 'text', maxLength: 128, span: 2, help: 'Leave blank to build it from the container type and the number of containers' },
+      { name: 'containerSize', label: 'Container size', type: 'select', options: ['20 FT', '40 FT'], default: '20 FT', help: `Printed as "<no. of containers> X 20' FCL SAID TO CONTAIN"` },
       {
         name: 'includeVessel',
         label: 'Include vessel & shipping bill',

@@ -225,6 +225,20 @@
       "when": 1796114552357,
       "tag": "0031_packing_list_note",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796125378298,
+      "tag": "0032_container_size",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796125390059,
+      "tag": "0033_drop_said_to_contain",
+      "breakpoints": true
     }
   ]
 }
