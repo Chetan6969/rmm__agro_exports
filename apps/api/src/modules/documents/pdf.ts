@@ -849,12 +849,13 @@ function packingList(data: PrintData) {
         w.y = pdf.y + 10;
       }
 
-      const widths = [110, 100, 50, 60, 100, 103];
+      // container · KLIK seal · line seal · size · bags · net · gross
+      const widths = [92, 84, 84, 44, 50, 82, 87];
       const xs = widths.reduce<number[]>((acc, _w, i) => [...acc, i ? acc[i - 1] + widths[i - 1] : LEFT], []);
       const labels = CONTAINER_FIELDS.map((f) => f.label);
       const head = () => {
         pdf.font('Helvetica-Bold').fontSize(8).fillColor(GRAY);
-        labels.forEach((t, i) => pdf.text(t, xs[i], w.y, { width: widths[i] - 4, align: i >= 3 ? 'right' : 'left' }));
+        labels.forEach((t, i) => pdf.text(t, xs[i], w.y, { width: widths[i] - 4, align: i >= 4 ? 'right' : 'left' }));
         w.y = pdf.y + 3;
         w.rule('#777777');
         w.y += 4;
@@ -873,19 +874,19 @@ function packingList(data: PrintData) {
         bags += Number(c.totalBags) || 0;
         net.push(str(c.netWeightKg));
         gross.push(str(c.grossWeightKg));
-        const cells = [str(c.containerNumber), str(c.sealNumber), str(c.containerSize), String(c.totalBags), formatAmount(str(c.netWeightKg), 3), formatAmount(str(c.grossWeightKg), 3)];
+        const cells = [str(c.containerNumber), str(c.sealNumber), str(c.lineSealNumber), str(c.containerSize), String(c.totalBags), formatAmount(str(c.netWeightKg), 3), formatAmount(str(c.grossWeightKg), 3)];
         pdf.font('Helvetica').fontSize(8.3).fillColor(DARK);
-        cells.forEach((t, i) => pdf.text(t, xs[i], w.y, { width: widths[i] - 4, align: i >= 3 ? 'right' : 'left' }));
+        cells.forEach((t, i) => pdf.text(t, xs[i], w.y, { width: widths[i] - 4, align: i >= 4 ? 'right' : 'left' }));
         w.y += 14;
       }
       w.rule('#222222');
       w.y += 5;
       const sum = (values: string[]) => formatAmount(add(values, 3), 3);
       pdf.font('Helvetica-Bold').fontSize(8.5).fillColor(DARK);
-      pdf.text(`TOTAL (${d.containers.length} container${d.containers.length === 1 ? '' : 's'})`, xs[0], w.y, { width: widths[0] + widths[1] + widths[2] });
-      pdf.text(String(bags), xs[3], w.y, { width: widths[3] - 4, align: 'right' });
-      pdf.text(sum(net), xs[4], w.y, { width: widths[4] - 4, align: 'right' });
-      pdf.text(sum(gross), xs[5], w.y, { width: widths[5] - 4, align: 'right' });
+      pdf.text(`TOTAL (${d.containers.length} container${d.containers.length === 1 ? '' : 's'})`, xs[0], w.y, { width: widths[0] + widths[1] + widths[2] + widths[3] });
+      pdf.text(String(bags), xs[4], w.y, { width: widths[4] - 4, align: 'right' });
+      pdf.text(sum(net), xs[5], w.y, { width: widths[5] - 4, align: 'right' });
+      pdf.text(sum(gross), xs[6], w.y, { width: widths[6] - 4, align: 'right' });
       w.y += 30;
       if (d.showSignature) {
         w.ensure(100);
@@ -1164,10 +1165,10 @@ function selfSealing(data: PrintData, ci: Row | null): Promise<Buffer> {
       w.y = pdf.y + 14;
 
       // bordered table
-      const heads = ['S.N.', 'Date of stuffing', 'Container no.', 'KLIK SEAL', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', str(d.sealColumnTitle).trim() || "BUYER'S SEAL NO."];
-      const widths = [26, 62, 82, 78, 58, 60, 58, RIGHT - LEFT - (26 + 62 + 82 + 78 + 58 + 60 + 58)];
+      const heads = ['S.N.', 'Date of stuffing', 'Container no.', 'KLIK SEAL', 'LINE SEAL', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', str(d.sealColumnTitle).trim() || "BUYER'S SEAL NO."];
+      const widths = [24, 56, 74, 70, 66, 52, 54, 52, RIGHT - LEFT - (24 + 56 + 74 + 70 + 66 + 52 + 54 + 52)];
       const xs = widths.reduce<number[]>((acc, _w, i) => [...acc, i ? acc[i - 1] + widths[i - 1] : LEFT], []);
-      const align = (i: number): 'left' | 'center' | 'right' => (i >= 4 && i <= 6 ? 'right' : 'center');
+      const align = (i: number): 'left' | 'center' | 'right' => (i >= 5 && i <= 7 ? 'right' : 'center');
       const row = (cells: string[], bold: boolean, fill?: string) => {
         pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
         const h = Math.max(15, ...cells.map((t, i) => pdf.heightOfString(t, { width: widths[i] - 6 }) + 6));
@@ -1196,6 +1197,7 @@ function selfSealing(data: PrintData, ci: Row | null): Promise<Buffer> {
             dmy(c.stuffingDate),
             str(c.containerNumber),
             str(c.sealNumber),
+            str(c.lineSealNumber),
             c.netWeightMt == null || c.netWeightMt === '' ? '' : formatAmount(str(c.netWeightMt), 3),
             c.grossWeightMt == null || c.grossWeightMt === '' ? '' : formatAmount(str(c.grossWeightMt), 3),
             c.totalBags == null || c.totalBags === '' ? '' : `${c.totalBags} Bag`,
@@ -1205,17 +1207,17 @@ function selfSealing(data: PrintData, ci: Row | null): Promise<Buffer> {
         );
       });
       const sum = (k: string) => formatAmount(add(containers.map((c) => (c[k] == null || c[k] === '' ? '0' : str(c[k]))), 3), 3);
-      // total row: label across the first four columns
+      // total row: label across the first five columns
       pdf.font('Helvetica-Bold').fontSize(8.5);
       if (w.y + 16 > BOTTOM) {
         pdf.addPage();
         w.header(true);
       }
-      const span = widths[0] + widths[1] + widths[2] + widths[3];
+      const span = widths[0] + widths[1] + widths[2] + widths[3] + widths[4];
       pdf.rect(LEFT, w.y, span, 16).lineWidth(0.5).stroke('#555555');
       pdf.fillColor(DARK).text('TOTAL', LEFT, w.y + 4, { width: span, align: 'center' });
       [sum('netWeightMt'), sum('grossWeightMt'), `${bags} Bag`, ''].forEach((t, j) => {
-        const i = j + 4;
+        const i = j + 5;
         pdf.rect(xs[i], w.y, widths[i], 16).lineWidth(0.5).stroke('#555555');
         pdf.fillColor(DARK).text(t, xs[i] + 3, w.y + 4, { width: widths[i] - 6, align: align(i) });
       });

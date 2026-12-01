@@ -764,6 +764,7 @@ export async function draftDocument(tx: Tx, ctx: RequestContext, key: string, fr
           stuffingDate: null,
           containerNumber: c.containerNumber,
           sealNumber: c.sealNumber ?? null,
+          lineSealNumber: c.lineSealNumber ?? null,
           netWeightMt: mt(c.netWeightKg),
           grossWeightMt: mt(c.grossWeightKg),
           totalBags: c.totalBags ?? null,

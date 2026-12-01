@@ -1342,6 +1342,37 @@ function ContainersEditor({
 
   return (
     <div className="space-y-2">
+      {!readOnly && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" icon={<FileSpreadsheet className="size-3.5" />} disabled={importing} onClick={() => fileRef.current?.click()}>
+              {importing ? 'Reading…' : 'Upload Excel / PDF'}
+            </Button>
+            <Button icon={<Plus className="size-3.5" />} onClick={() => update((rs) => [...rs, blank()])}>
+              Add container
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".xlsx,.xls,.xlsm,.csv,.pdf,.png,.jpg,.jpeg,.webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void importFile(file);
+              }}
+            />
+            <span className="text-[11.5px] text-slate-400">Excel, CSV, PDF or a photo of the list · pasting several lines into any box fills the rows below it</span>
+          </div>
+          <textarea
+            className="field-input h-[52px] w-full resize-none border-dashed bg-slate-50/60 text-[12.5px] placeholder:text-slate-400"
+            placeholder={`Paste container rows here (copied from Excel, a PDF or a message) — every line becomes a container: ${fields.map((f) => f.label).join(', ')}`}
+            value=""
+            onChange={() => undefined}
+            onPaste={pasteBox}
+            aria-label="Paste container rows"
+          />
+        </>
+      )}
       {rows.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-[13px]">
@@ -1403,37 +1434,6 @@ function ContainersEditor({
         </div>
       )}
       {mismatch && <div className="text-[12px] text-amber-700">Container net weight ({netKg} kg) differs from the invoice net weight ({round(mul(totalNetMt!, '1000', 3), 3)} kg).</div>}
-      {!readOnly && (
-        <>
-          <textarea
-            className="field-input h-[52px] w-full resize-none border-dashed bg-slate-50/60 text-[12.5px] placeholder:text-slate-400"
-            placeholder={`Paste container rows here (copied from Excel, a PDF or a message) — every line becomes a container: ${fields.map((f) => f.label).join(', ')}`}
-            value=""
-            onChange={() => undefined}
-            onPaste={pasteBox}
-            aria-label="Paste container rows"
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button icon={<Plus className="size-3.5" />} onClick={() => update((rs) => [...rs, blank()])}>
-              Add container
-            </Button>
-            <Button icon={<FileSpreadsheet className="size-3.5" />} disabled={importing} onClick={() => fileRef.current?.click()}>
-              {importing ? 'Reading…' : 'Upload Excel / PDF'}
-            </Button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".xlsx,.xls,.xlsm,.csv,.pdf,.png,.jpg,.jpeg,.webp"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void importFile(file);
-              }}
-            />
-            <span className="text-[11.5px] text-slate-400">Excel, CSV, PDF or a photo of the list · pasting several lines into any box fills the rows below it</span>
-          </div>
-        </>
-      )}
     </div>
   );
 }

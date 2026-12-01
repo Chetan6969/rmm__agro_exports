@@ -43,21 +43,45 @@ const iso = (y: number, m: number, d: number) => {
   if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 2000 && y <= 2100)) return null;
   return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 };
-/** "14-Feb-26", "14/02/2026", "14.02.26", "2026-02-14", "14 Feb 2026" → "YYYY-MM-DD" (day first). */
+const monthNo = (name: string) => MONTHS[name.slice(0, 4).toLowerCase()] ?? MONTHS[name.slice(0, 3).toLowerCase()];
+/**
+ * "14-Feb-26", "14/02/2026", "14.02.26", "2026-02-14", "14 Feb 2026", "Feb 14, 2026", "14th Feb 2026",
+ * an Excel date number (46067) → "YYYY-MM-DD". Numbers are read day first (Indian order) unless that
+ * is impossible (2/14/26 → 14 Feb). A time after the date is ignored.
+ */
 export function parseLooseDate(s: string): string | null {
-  const t = String(s ?? '').trim();
-  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t);
+  const t = String(s ?? '')
+    .trim()
+    .replace(/(\d)(st|nd|rd|th)\b/gi, '$1')
+    .replace(/[T ]\d{1,2}:\d{2}(:\d{2})?(\s*[AP]M)?$/i, '')
+    .trim();
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(t);
   if (m) return iso(+m[1], +m[2], +m[3]);
-  m = /^(\d{1,2})[-/. ]+([A-Za-z]{3,9})[-/., ]+(\d{2,4})$/.exec(t);
+  m = /^(\d{1,2})[-/. ]+([A-Za-z]{3,9})\.?[-/., ]+(\d{2,4})$/.exec(t);
   if (m) {
-    const mon = MONTHS[m[2].slice(0, 4).toLowerCase()] ?? MONTHS[m[2].slice(0, 3).toLowerCase()];
+    const mon = monthNo(m[2]);
     return mon ? iso(+m[3], mon, +m[1]) : null;
   }
+  m = /^([A-Za-z]{3,9})\.?[-/. ]+(\d{1,2}),?[-/., ]+(\d{2,4})$/.exec(t);
+  if (m) {
+    const mon = monthNo(m[1]);
+    return mon ? iso(+m[3], mon, +m[2]) : null;
+  }
   m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(t);
-  if (m) return iso(+m[3], +m[2], +m[1]);
+  if (m) {
+    const [a, b] = [+m[1], +m[2]];
+    return b > 12 && a <= 12 ? iso(+m[3], a, b) : iso(+m[3], b, a);
+  }
+  // Excel stores dates as days since 1899-12-30 (36526 = 1 Jan 2000)
+  m = /^(\d{5})(\.\d+)?$/.exec(t);
+  if (m && +m[1] >= 36526 && +m[1] <= 73050) {
+    const d = new Date(Date.UTC(1899, 11, 30) + +m[1] * 86400000);
+    return iso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
   return null;
 }
-const DATE_IN_TEXT = /\b(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/. ]+[A-Za-z]{3,9}[-/., ]+\d{2,4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b/;
+const DATE_IN_TEXT =
+  /\b(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}(?:st|nd|rd|th)?[-/. ]+[A-Za-z]{3,9}\.?[-/., ]+\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b/;
 
 /** Which field a column heading names (null = none of this list's fields). */
 export function fieldForHeading(heading: string, fields: FieldDef[], taken: Set<string> = new Set()): string | null {
@@ -67,6 +91,7 @@ export function fieldForHeading(heading: string, fields: FieldDef[], taken: Set<
   if (!h) return null;
   if (/stuff/.test(h) && has('stuffingDate')) return 'stuffingDate';
   if (/klik|rfid|e-? ?seal|one time lock|otl|bolt seal/.test(h) && has('sealNumber')) return 'sealNumber';
+  if (/(line|liner|carrier|shipping|s\.? ?line|agent)\s*seal/.test(h) && has('lineSealNumber')) return 'lineSealNumber';
   if (/(container|cntr|ctnr)/.test(h) && !/type|size|count|qty|nos?\. of/.test(h) && has('containerNumber')) return 'containerNumber';
   if (/\bnet\b|\bn\.? ?wt/.test(h)) return has('netWeightMt') ? 'netWeightMt' : has('netWeightKg') ? 'netWeightKg' : null;
   if (/gross|\bg\.? ?wt/.test(h)) return has('grossWeightMt') ? 'grossWeightMt' : has('grossWeightKg') ? 'grossWeightKg' : null;
@@ -74,10 +99,12 @@ export function fieldForHeading(heading: string, fields: FieldDef[], taken: Set<
   if (/size|type/.test(h) && has('containerSize')) return 'containerSize';
   if (/seal/.test(h)) {
     // a plain "Seal no." is the container's own seal; a named one ("AL MAHA SEAL NO.", "buyer seal") is the buyer's
-    const plain = /^(line |carrier |shipping |container )?seal( no\.?| number| #)?$/.test(h);
+    const plain = /^(container )?seal( no\.?| number| #)?$/.test(h);
     if (plain && has('sealNumber')) return 'sealNumber';
+    if (plain && has('lineSealNumber')) return 'lineSealNumber';
     if (has('buyerSealNumber')) return 'buyerSealNumber';
     if (has('sealNumber')) return 'sealNumber';
+    if (has('lineSealNumber')) return 'lineSealNumber';
   }
   if (/^(date|dt\.?)$/.test(h) && has('stuffingDate')) return 'stuffingDate';
   return null;
@@ -111,11 +138,12 @@ function byPattern(cells: string[], fields: FieldDef[], skip: Set<string>): Cont
   const blank = (from: number, len: number) => (line = line.slice(0, from) + ' '.repeat(len) + line.slice(from + len));
   blank(cm.index, cm[0].length);
 
-  const dm = DATE_IN_TEXT.exec(line);
-  if (dm) {
+  for (const dm of line.matchAll(new RegExp(DATE_IN_TEXT.source, 'g'))) {
     const d = parseLooseDate(dm[1]);
-    if (d && names.has('stuffingDate')) row.stuffingDate = d;
+    if (!d) continue;
+    if (names.has('stuffingDate')) row.stuffingDate = d;
     blank(dm.index, dm[0].length);
+    break;
   }
   const bm = /\b(\d{1,3}(?:,\d{3})*|\d+)\s*(?:bags?|bgs|pkgs?|packages|nos)\b/i.exec(line);
   if (bm) {
@@ -155,11 +183,24 @@ function byPattern(cells: string[], fields: FieldDef[], skip: Set<string>): Cont
     row._netKg = net;
     if (gross !== undefined) row._grossKg = gross;
   }
-  // which seal is which: KLIK / RFID-looking first, the other is the buyer's
+  // which seal is which: the KLIK (one-time-lock) seal, else the first; of the others, one next to it
+  // (before the weights) is the shipping line's seal and one after the figures is the buyer's
   const klik = seals.findIndex((s) => /^KLIK/.test(s.code));
-  const ordered = klik > 0 ? [seals[klik], ...seals.filter((_, i) => i !== klik)] : seals;
-  if (ordered[0]) row.sealNumber = ordered[0].code;
-  if (ordered[1] && names.has('buyerSealNumber')) row.buyerSealNumber = ordered[1].code;
+  const main = klik >= 0 ? seals[klik] : seals[0];
+  if (main) row.sealNumber = main.code;
+  const rest = seals.filter((s) => s !== main);
+  const firstFigure = Math.min(bm ? bm.index : Infinity, ...nums.map((n) => n.pos));
+  const hasLine = names.has('lineSealNumber');
+  const hasBuyer = names.has('buyerSealNumber');
+  if (rest.length >= 2) {
+    if (hasLine) row.lineSealNumber = rest[0].code;
+    if (hasBuyer) row.buyerSealNumber = rest[hasLine ? 1 : 0].code;
+  } else if (rest.length === 1) {
+    const before = rest[0].pos < firstFigure;
+    if (hasLine && (before || !hasBuyer)) row.lineSealNumber = rest[0].code;
+    else if (hasBuyer) row.buyerSealNumber = rest[0].code;
+  }
+  if (row.lineSealNumber === undefined) delete row.lineSealNumber;
   for (const k of skip) delete row[k];
   return row;
 }

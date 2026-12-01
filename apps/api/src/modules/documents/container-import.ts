@@ -20,7 +20,14 @@ export type ContainerImport = ContainerParse & { source: string };
 
 const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
-/** Each sheet as rows of display text; date-formatted numbers become YYYY-MM-DD. */
+/** A shown value that reads like a date ("14-Feb-26", "2/14/26", "14.02.2026", "Feb 14, 2026"). */
+const LOOKS_LIKE_DATE = /^\d{1,2}[-/. ][A-Za-z]{3,9}[-/. ]\d{2,4}$|^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$|^\d{4}-\d{1,2}-\d{1,2}$|^[A-Za-z]{3,9}\.? \d{1,2},? \d{4}$/;
+
+/**
+ * Each sheet as rows of text. Date cells become YYYY-MM-DD straight from Excel's stored date (so the
+ * sheet's display format — Indian or US order — cannot confuse the day and month), and a merged cell
+ * (one stuffing date spanning several container rows) is copied into every row it covers.
+ */
 function sheetGrids(buf: Buffer): string[][][] {
   let wb: XLSX.WorkBook;
   try {
@@ -28,20 +35,29 @@ function sheetGrids(buf: Buffer): string[][][] {
   } catch {
     throw badRequest('This file could not be read as a spreadsheet', 'Upload the container list as Excel (.xlsx / .xls), CSV or PDF.');
   }
+  const text = (c: XLSX.CellObject | undefined): string => {
+    if (!c) return '';
+    if (c.t === 'd' && c.v instanceof Date) return iso(c.v.getUTCFullYear(), c.v.getUTCMonth() + 1, c.v.getUTCDate());
+    const shown = String(c.w ?? '').trim();
+    if (c.t === 'n' && typeof c.v === 'number' && c.v > 20000 && c.v < 80000 && ((c.z && XLSX.SSF.is_date(String(c.z))) || LOOKS_LIKE_DATE.test(shown))) {
+      const p = XLSX.SSF.parse_date_code(c.v);
+      if (p) return iso(p.y, p.m, p.d);
+    }
+    return shown || String(c.v ?? '').trim();
+  };
   return wb.SheetNames.map((name) => {
     const ws = wb.Sheets[name];
     const data = (ws['!data'] ?? []) as (XLSX.CellObject | undefined)[][];
-    return Array.from(data, (row) =>
-      Array.from(row ?? [], (c) => {
-        if (!c) return '';
-        if (c.t === 'n' && typeof c.v === 'number' && c.z && XLSX.SSF.is_date(String(c.z))) {
-          const p = XLSX.SSF.parse_date_code(c.v);
-          if (p) return iso(p.y, p.m, p.d);
-        }
-        if (c.t === 'd' && c.v instanceof Date) return iso(c.v.getUTCFullYear(), c.v.getUTCMonth() + 1, c.v.getUTCDate());
-        return String(c.w ?? c.v ?? '').trim();
-      }),
-    );
+    const grid = Array.from(data, (row) => Array.from(row ?? [], (c) => text(c)));
+    for (const m of ws['!merges'] ?? []) {
+      const v = grid[m.s.r]?.[m.s.c] ?? '';
+      if (!v) continue;
+      for (let r = m.s.r; r <= m.e.r; r++) {
+        grid[r] ??= [];
+        for (let c = m.s.c; c <= m.e.c; c++) if (r !== m.s.r || c !== m.s.c) grid[r][c] = grid[r][c] || v;
+      }
+    }
+    return Array.from(grid, (r) => Array.from(r ?? [], (c) => c ?? ''));
   });
 }
 

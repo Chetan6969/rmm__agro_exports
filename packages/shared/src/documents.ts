@@ -108,6 +108,7 @@ export const SELF_SEALING_CONTAINER_FIELDS: FieldDef[] = [
   { name: 'stuffingDate', label: 'Date of stuffing', type: 'date' },
   { name: 'containerNumber', label: 'Container no.', type: 'text', upper: true, required: true, maxLength: 32 },
   { name: 'sealNumber', label: 'KLIK SEAL', type: 'text', upper: true, maxLength: 32 },
+  { name: 'lineSealNumber', label: 'LINE SEAL', type: 'text', upper: true, maxLength: 32 },
   { name: 'netWeightMt', label: 'Net wt (MT)', type: 'decimal', precision: 12, scale: 3 },
   { name: 'grossWeightMt', label: 'Gross wt (MT)', type: 'decimal', precision: 12, scale: 3 },
   { name: 'totalBags', label: 'Total bags', type: 'integer' },
@@ -591,7 +592,8 @@ export const containerFieldsOf = (def: DocDef): FieldDef[] => def.containerField
 
 export const CONTAINER_FIELDS: FieldDef[] = [
   { name: 'containerNumber', label: 'Container no.', type: 'text', upper: true, required: true, maxLength: 32 },
-  { name: 'sealNumber', label: 'Seal no.', type: 'text', upper: true, required: true, maxLength: 32 },
+  { name: 'sealNumber', label: 'KLIK SEAL', type: 'text', upper: true, required: true, maxLength: 32 },
+  { name: 'lineSealNumber', label: 'LINE SEAL', type: 'text', upper: true, maxLength: 32 },
   { name: 'containerSize', label: 'Size', type: 'select', options: ['20FT', '40FT', '40HC'], required: true, default: '20FT' },
   { name: 'totalBags', label: 'Bags', type: 'integer', required: true },
   { name: 'netWeightKg', label: 'Net weight (kg)', type: 'decimal', precision: 12, scale: 3, required: true },
