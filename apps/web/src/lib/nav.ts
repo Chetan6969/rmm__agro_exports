@@ -54,7 +54,7 @@ const entities = ENTITY_LIST as readonly EntityDef[];
 
 /** The freight quotation section and the masters that live in it (not under Masters). */
 export const FREIGHT = 'Freight quotations';
-export const FLOW = 'Export flow';
+export const FLOW = 'Planning';
 export const PURCHASE = 'Purchases';
 const FREIGHT_MASTERS = ['freightContacts', 'mailTemplates'];
 
@@ -72,6 +72,10 @@ export const NAV: NavItem[] = [
   { id: 'mis-products', label: 'Product analytics', path: '/mis/products', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'variety grade processing crop year product volume', icon: Boxes },
   { id: 'mis-docs', label: 'Documentation', path: '/mis/documentation', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'compliance certificate checklist documents obl', icon: FileCheck2 },
   { id: 'mis-reports', label: 'Custom reports', path: '/mis/reports', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'report export csv dataset builder', icon: FileBarChart2 },
+  // Planning (sections follow the order of this list: MIS, Planning, Sales, ...): orders, documents in, shipments tracked
+  { id: 'orders', label: 'Orders (PO / PI files)', path: '/orders', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'order file po pi purchase contract buyer lots documents folder status everything about one order planning', icon: FolderOpen },
+  { id: 'inbox', label: 'Document inbox', path: '/inbox', group: FLOW, perm: ['sales.intake', 'view'], keywords: 'upload scan ocr read po contract bl lading shipping bill phyto fumigation coo certificate invoice pdf excel extract planning', icon: Inbox },
+  { id: 'tracker', label: 'Shipment tracker', path: '/tracker', group: FLOW, perm: ['sales.shipments', 'view'], keywords: 'track sheet bl status eta vessel booking lc payment documents checklist lots planning', icon: Radar },
   ...DOC_LIST.map((d) => ({
     id: `d-${d.key}`,
     label: d.plural,
@@ -83,10 +87,6 @@ export const NAV: NavItem[] = [
   })),
   { id: 'shipments', label: 'Shipments', path: '/shipments', group: 'Sales', perm: ['sales.shipments', 'view'], keywords: 'lots order planning shipment charges gulf eu staging stage board checkpoints overdue', icon: Ship },
   { id: 'pi-reports', label: 'PI reports', path: '/reports/proforma', group: 'Sales', perm: ['sales.proformaInvoices', 'view'], keywords: 'proforma analysis field usage terms', icon: BarChart3 },
-  // Export flow: documents in, lots tracked, packaging bought
-  { id: 'orders', label: 'Orders (PO / PI files)', path: '/orders', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'order file po pi purchase contract buyer lots documents folder status everything about one order', icon: FolderOpen },
-  { id: 'inbox', label: 'Document inbox', path: '/inbox', group: FLOW, perm: ['sales.intake', 'view'], keywords: 'upload scan ocr read po contract bl lading shipping bill phyto fumigation coo certificate invoice pdf excel extract', icon: Inbox },
-  { id: 'tracker', label: 'Shipment tracker', path: '/tracker', group: FLOW, perm: ['sales.shipments', 'view'], keywords: 'track sheet bl status eta vessel booking lc payment documents checklist lots', icon: Radar },
   // Buying side, apart from sales: what we order from suppliers and the bills they send
   { id: 'purchase-orders', label: 'Purchase orders', path: '/purchase-orders', group: PURCHASE, perm: ['sales.vendorPos', 'view'], keywords: 'purchase order supplier vendor miller packaging bags jute tags strips seals paddy rice buy', icon: ShoppingCart },
   { id: 'purchase-invoices', label: 'Purchase invoices', path: '/purchase-invoices', group: PURCHASE, perm: ['sales.purchaseInvoices', 'view'], keywords: 'purchase invoice supplier bill vendor payable gst mandi paddy packaging pay due', icon: ReceiptText },
