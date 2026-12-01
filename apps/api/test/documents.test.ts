@@ -185,7 +185,7 @@ describe('commercial invoice generated against the production order', () => {
       oceanFreightCharge: '2400',
       insuranceCharge: '300',
       containers: [
-        { containerNumber: 'TCNU1234567', sealNumber: 'S1', containerSize: '20FT', totalBags: 650, netWeightKg: '26000', grossWeightKg: '26097.5' },
+        { containerNumber: 'TCNU1234567', sealNumber: 'S1', lineSealNumber: 'L1', totalBags: 650, netWeightMt: '26', grossWeightMt: '26.0975' },
       ],
     });
     expect(res.status).toBe(201);
@@ -203,9 +203,12 @@ describe('commercial invoice generated against the production order', () => {
     expect(extra.status).toBe(400);
   });
 
-  it('rejects containers whose gross weight is below net weight', async () => {
-    const bad = await save('commercialInvoices', { ...inv, containers: [{ containerNumber: 'X1', sealNumber: 'S', containerSize: '20FT', totalBags: 1, netWeightKg: '100', grossWeightKg: '99' }] }, inv.id);
-    expect(bad.status).toBe(400);
+  it('saves container weights that look wrong, with warnings', async () => {
+    const res = await save('commercialInvoices', { ...inv, containers: [{ containerNumber: 'X1', sealNumber: 'S', totalBags: 1, netWeightMt: '0.1', grossWeightMt: '0.099' }] }, inv.id);
+    expect(res.status).toBe(200);
+    expect(res.body.warnings.join(' ')).toMatch(/gross weight is less than net weight/);
+    expect(res.body.warnings.join(' ')).toMatch(/invoice net weight/);
+    inv = res.body;
   });
 
   it('prints every document and the packing list as PDF', async () => {

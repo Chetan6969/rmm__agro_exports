@@ -7,7 +7,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { add, BUYER_PO, containerCount, CONTAINER_FIELDS, fillTemplate, formatAmount, round, valueTerm, type DocDef } from '@rmm/shared';
+import { add, BUYER_PO, containerCount, fillTemplate, formatAmount, round, sealColumnTitle, valueTerm, type DocDef } from '@rmm/shared';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import PDFDocument from 'pdfkit';
 import { config } from '../../config.js';
@@ -405,15 +405,7 @@ function saidToContain(doc: Row & { containers?: Row[] }): string {
   const count = (manual > 0 ? manual : containerCount((doc.lines as Row[]) ?? [])) || containers.length;
   const typeLabel = str(doc.containerTypeIdLabel).trim();
   if (typeLabel) return `${count ? `${count} X ` : ''}${typeLabel} SAID TO CONTAIN`.toUpperCase();
-  if (count && !containers.length) return `${count} X 20' FCL SAID TO CONTAIN`;
-  if (!count) return '';
-  const counts = new Map<string, number>();
-  for (const c of containers) {
-    const s = str(c.containerSize) || '20FT';
-    counts.set(s, (counts.get(s) ?? 0) + 1);
-  }
-  const sizeLabel = (s: string) => (s === '40HC' ? "40' HC" : s === '40FT' ? "40'" : "20'");
-  return `${[...counts.entries()].map(([s, n]) => `${n} X ${sizeLabel(s)}`).join(' + ')} FCL SAID TO CONTAIN`;
+  return count ? `${count} X 20' FCL SAID TO CONTAIN` : '';
 }
 
 /**
@@ -849,45 +841,9 @@ function packingList(data: PrintData) {
         w.y = pdf.y + 10;
       }
 
-      // container · KLIK seal · line seal · size · bags · net · gross
-      const widths = [92, 84, 84, 44, 50, 82, 87];
-      const xs = widths.reduce<number[]>((acc, _w, i) => [...acc, i ? acc[i - 1] + widths[i - 1] : LEFT], []);
-      const labels = CONTAINER_FIELDS.map((f) => f.label);
-      const head = () => {
-        pdf.font('Helvetica-Bold').fontSize(8).fillColor(GRAY);
-        labels.forEach((t, i) => pdf.text(t, xs[i], w.y, { width: widths[i] - 4, align: i >= 4 ? 'right' : 'left' }));
-        w.y = pdf.y + 3;
-        w.rule('#777777');
-        w.y += 4;
-      };
-      w.ensure(40);
-      head();
-      let bags = 0;
-      const net: string[] = [];
-      const gross: string[] = [];
-      for (const c of d.containers) {
-        if (w.y + 14 > BOTTOM) {
-          pdf.addPage();
-          w.header(true);
-          head();
-        }
-        bags += Number(c.totalBags) || 0;
-        net.push(str(c.netWeightKg));
-        gross.push(str(c.grossWeightKg));
-        const cells = [str(c.containerNumber), str(c.sealNumber), str(c.lineSealNumber), str(c.containerSize), String(c.totalBags), formatAmount(str(c.netWeightKg), 3), formatAmount(str(c.grossWeightKg), 3)];
-        pdf.font('Helvetica').fontSize(8.3).fillColor(DARK);
-        cells.forEach((t, i) => pdf.text(t, xs[i], w.y, { width: widths[i] - 4, align: i >= 4 ? 'right' : 'left' }));
-        w.y += 14;
-      }
-      w.rule('#222222');
-      w.y += 5;
-      const sum = (values: string[]) => formatAmount(add(values, 3), 3);
-      pdf.font('Helvetica-Bold').fontSize(8.5).fillColor(DARK);
-      pdf.text(`TOTAL (${d.containers.length} container${d.containers.length === 1 ? '' : 's'})`, xs[0], w.y, { width: widths[0] + widths[1] + widths[2] + widths[3] });
-      pdf.text(String(bags), xs[4], w.y, { width: widths[4] - 4, align: 'right' });
-      pdf.text(sum(net), xs[5], w.y, { width: widths[5] - 4, align: 'right' });
-      pdf.text(sum(gross), xs[6], w.y, { width: widths[6] - 4, align: 'right' });
-      w.y += 30;
+      const party = data.parties.consignee ?? data.parties.buyer;
+      w.ensure(60);
+      w.y = containerGrid(w, d.containers as Row[], { date: false, sealTitle: sealColumnTitle(party?.name) }) + 14;
       if (d.showSignature) {
         w.ensure(100);
         w.y = w.signature(MIDX, RIGHT - MIDX, w.y) + 6;
@@ -1138,6 +1094,77 @@ function dmy(v: unknown, long = false): string {
 }
 
 /**
+ * Bordered container table shared by the self sealing certificate and the invoice's packing list:
+ * S.N., (date of stuffing), container no., KLIK seal, line seal, net / gross weight (MT), bags and the
+ * buyer's seal, with a TOTAL row. Repeats its heading on a new page. Returns the y below the table.
+ */
+function containerGrid(w: Writer, containers: Row[], opts: { date: boolean; sealTitle: string }): number {
+  const { pdf } = w;
+  const heads = ['S.N.', ...(opts.date ? ['Date of stuffing'] : []), 'Container no.', 'KLIK SEAL', 'LINE SEAL', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', opts.sealTitle];
+  const fixed = opts.date ? [24, 56, 74, 70, 66, 52, 54, 52] : [24, 84, 80, 76, 58, 60, 56];
+  const widths = [...fixed, RIGHT - LEFT - fixed.reduce((a, b) => a + b, 0)];
+  const xs = widths.reduce<number[]>((acc, _w, i) => [...acc, i ? acc[i - 1] + widths[i - 1] : LEFT], []);
+  const firstNum = opts.date ? 5 : 4; // net, gross, bags are right-aligned
+  const align = (i: number): 'left' | 'center' | 'right' => (i >= firstNum && i <= firstNum + 2 ? 'right' : 'center');
+  const row = (cells: string[], bold: boolean, fill?: string) => {
+    pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
+    const h = Math.max(15, ...cells.map((t, i) => pdf.heightOfString(t, { width: widths[i] - 6 }) + 6));
+    if (w.y + h > BOTTOM) {
+      pdf.addPage();
+      w.header(true);
+      header();
+      pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
+    }
+    if (fill) pdf.rect(LEFT, w.y, RIGHT - LEFT, h).fill(fill);
+    pdf.fillColor(DARK);
+    cells.forEach((t, i) => {
+      pdf.rect(xs[i], w.y, widths[i], h).lineWidth(0.5).stroke('#555555');
+      pdf.fillColor(DARK).text(t, xs[i] + 3, w.y + 3.5, { width: widths[i] - 6, align: align(i) });
+    });
+    w.y += h;
+  };
+  const header = () => row(heads, true, '#eef2f7');
+  const blank = (v: unknown) => v === null || v === undefined || v === '';
+  header();
+  let bags = 0;
+  containers.forEach((c, i) => {
+    bags += Number(c.totalBags) || 0;
+    row(
+      [
+        String(i + 1),
+        ...(opts.date ? [dmy(c.stuffingDate)] : []),
+        str(c.containerNumber),
+        str(c.sealNumber),
+        str(c.lineSealNumber),
+        blank(c.netWeightMt) ? '' : formatAmount(str(c.netWeightMt), 3),
+        blank(c.grossWeightMt) ? '' : formatAmount(str(c.grossWeightMt), 3),
+        blank(c.totalBags) ? '' : `${c.totalBags} Bag`,
+        str(c.buyerSealNumber),
+      ],
+      false,
+    );
+  });
+  const sum = (k: string) => formatAmount(add(containers.map((c) => (blank(c[k]) ? '0' : str(c[k]))), 3), 3);
+  // total row: label across the columns before the weights
+  pdf.font('Helvetica-Bold').fontSize(8.5);
+  if (w.y + 16 > BOTTOM) {
+    pdf.addPage();
+    w.header(true);
+  }
+  const span = widths.slice(0, firstNum).reduce((a, b) => a + b, 0);
+  pdf.rect(LEFT, w.y, span, 16).lineWidth(0.5).stroke('#555555');
+  const label = opts.date ? 'TOTAL' : `TOTAL (${containers.length} container${containers.length === 1 ? '' : 's'})`;
+  pdf.fillColor(DARK).text(label, LEFT, w.y + 4, { width: span, align: 'center' });
+  [sum('netWeightMt'), sum('grossWeightMt'), `${bags} Bag`, ''].forEach((t, j) => {
+    const i = j + firstNum;
+    pdf.rect(xs[i], w.y, widths[i], 16).lineWidth(0.5).stroke('#555555');
+    pdf.fillColor(DARK).text(t, xs[i] + 3, w.y + 4, { width: widths[i] - 6, align: align(i) });
+  });
+  w.y += 16;
+  return w.y;
+}
+
+/**
  * Self sealing declaration (CBEC circular F.No 450/08/2015 Cus. IV) for one commercial invoice:
  * the standard certificate paragraph, then one row per container (stuffing date, KLIK (one-time-lock) seal,
  * weights in MT, bags, the buyer's seal) with a total row, and the signature.
@@ -1164,64 +1191,7 @@ function selfSealing(data: PrintData, ci: Row | null): Promise<Buffer> {
       parts.forEach(([t, bold], i) => pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').text(t, { width: RIGHT - LEFT, align: 'justify', lineGap: 2.5, continued: i < parts.length - 1 }));
       w.y = pdf.y + 14;
 
-      // bordered table
-      const heads = ['S.N.', 'Date of stuffing', 'Container no.', 'KLIK SEAL', 'LINE SEAL', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', str(d.sealColumnTitle).trim() || "BUYER'S SEAL NO."];
-      const widths = [24, 56, 74, 70, 66, 52, 54, 52, RIGHT - LEFT - (24 + 56 + 74 + 70 + 66 + 52 + 54 + 52)];
-      const xs = widths.reduce<number[]>((acc, _w, i) => [...acc, i ? acc[i - 1] + widths[i - 1] : LEFT], []);
-      const align = (i: number): 'left' | 'center' | 'right' => (i >= 5 && i <= 7 ? 'right' : 'center');
-      const row = (cells: string[], bold: boolean, fill?: string) => {
-        pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
-        const h = Math.max(15, ...cells.map((t, i) => pdf.heightOfString(t, { width: widths[i] - 6 }) + 6));
-        if (w.y + h > BOTTOM) {
-          pdf.addPage();
-          w.header(true);
-          header();
-          pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
-        }
-        if (fill) pdf.rect(LEFT, w.y, RIGHT - LEFT, h).fill(fill);
-        pdf.fillColor(DARK);
-        cells.forEach((t, i) => {
-          pdf.rect(xs[i], w.y, widths[i], h).lineWidth(0.5).stroke('#555555');
-          pdf.fillColor(DARK).text(t, xs[i] + 3, w.y + 3.5, { width: widths[i] - 6, align: align(i) });
-        });
-        w.y += h;
-      };
-      const header = () => row(heads, true, '#eef2f7');
-      header();
-      let bags = 0;
-      containers.forEach((c, i) => {
-        bags += Number(c.totalBags) || 0;
-        row(
-          [
-            String(i + 1),
-            dmy(c.stuffingDate),
-            str(c.containerNumber),
-            str(c.sealNumber),
-            str(c.lineSealNumber),
-            c.netWeightMt == null || c.netWeightMt === '' ? '' : formatAmount(str(c.netWeightMt), 3),
-            c.grossWeightMt == null || c.grossWeightMt === '' ? '' : formatAmount(str(c.grossWeightMt), 3),
-            c.totalBags == null || c.totalBags === '' ? '' : `${c.totalBags} Bag`,
-            str(c.buyerSealNumber),
-          ],
-          false,
-        );
-      });
-      const sum = (k: string) => formatAmount(add(containers.map((c) => (c[k] == null || c[k] === '' ? '0' : str(c[k]))), 3), 3);
-      // total row: label across the first five columns
-      pdf.font('Helvetica-Bold').fontSize(8.5);
-      if (w.y + 16 > BOTTOM) {
-        pdf.addPage();
-        w.header(true);
-      }
-      const span = widths[0] + widths[1] + widths[2] + widths[3] + widths[4];
-      pdf.rect(LEFT, w.y, span, 16).lineWidth(0.5).stroke('#555555');
-      pdf.fillColor(DARK).text('TOTAL', LEFT, w.y + 4, { width: span, align: 'center' });
-      [sum('netWeightMt'), sum('grossWeightMt'), `${bags} Bag`, ''].forEach((t, j) => {
-        const i = j + 5;
-        pdf.rect(xs[i], w.y, widths[i], 16).lineWidth(0.5).stroke('#555555');
-        pdf.fillColor(DARK).text(t, xs[i] + 3, w.y + 4, { width: widths[i] - 6, align: align(i) });
-      });
-      w.y += 26;
+      w.y = containerGrid(w, containers, { date: true, sealTitle: str(d.sealColumnTitle).trim() || "BUYER'S SEAL NO." }) + 10;
 
       if (str(d.remark).trim()) {
         w.ensure(30);

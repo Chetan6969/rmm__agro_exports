@@ -71,7 +71,7 @@ interface LetterChild {
   module: string;
   rows: { id: string; documentNumber: string; documentDate: string; status: string }[];
 }
-type Loaded = Values & { id?: string; version?: number; lines: Values[]; terms: Values[]; containers: Values[]; children?: Child[]; letterChildren?: LetterChild[]; updatedAt?: string; amountInWords?: string; intake?: { id: string; fileId: string; fileName: string } };
+type Loaded = Values & { id?: string; version?: number; lines: Values[]; terms: Values[]; containers: Values[]; children?: Child[]; letterChildren?: LetterChild[]; updatedAt?: string; amountInWords?: string; intake?: { id: string; fileId: string; fileName: string }; warnings?: string[] };
 
 let seq = 0;
 const key = () => `k${++seq}`;
@@ -341,6 +341,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
       qc.invalidateQueries({ queryKey: ['documents'] });
       qc.invalidateQueries({ queryKey: ['lookup', 'document'] });
       toast.success(`${def.label} ${saved.documentNumber} saved`);
+      for (const w of saved.warnings ?? []) toast.warning(w, { duration: 12000 });
       setDirty(false);
       cache.clear();
       if (isNew && intake) {
@@ -1251,9 +1252,11 @@ function ContainersEditor({
   const [importing, setImporting] = useState(false);
   const set = (i: number, name: string, v: string) => update((rs) => rs.map((r, j) => (j === i ? { ...r, [name]: v } : r)));
   const sum = (name: string, scale: number) => safe(() => add(rows.map((r) => (isDecimal(String(r[name] ?? '')) ? String(r[name]) : '0')), scale));
-  const hasKg = fields.some((f) => f.name === 'netWeightKg');
-  const netKg = hasKg ? sum('netWeightKg', 3) : '—';
-  const mismatch = hasKg && totalNetMt && rows.length && netKg !== '—' && round(mul(totalNetMt, '1000', 3), 3) !== netKg;
+  // a warning only: the document still saves when the container weights differ from the invoice
+  const hasNet = fields.some((f) => f.name === 'netWeightMt') && rows.some((r) => isDecimal(String(r.netWeightMt ?? '')));
+  const netMt = hasNet ? sum('netWeightMt', 3) : '—';
+  const invoiceMt = totalNetMt && isDecimal(String(totalNetMt)) ? safe(() => round(String(totalNetMt), 3)) : '—';
+  const mismatch = hasNet && invoiceMt !== '—' && netMt !== '—' && netMt !== invoiceMt;
   const blank = (): Container => ({ _key: key(), ...Object.fromEntries(fields.filter((f) => f.default !== undefined).map((f) => [f.name, f.default])) });
   const firstSum = fields.findIndex((f) => f.type === 'decimal' || f.type === 'integer');
   const withKeys = (list: Values[]) => list.map((r) => ({ ...r, _key: key() }) as Container);
@@ -1433,7 +1436,11 @@ function ContainersEditor({
           </table>
         </div>
       )}
-      {mismatch && <div className="text-[12px] text-amber-700">Container net weight ({netKg} kg) differs from the invoice net weight ({round(mul(totalNetMt!, '1000', 3), 3)} kg).</div>}
+      {mismatch && (
+        <div className="text-[12px] text-amber-700">
+          Warning: containers net weight is {netMt} MT but the invoice net weight is {invoiceMt} MT. You can still save; check the container weights.
+        </div>
+      )}
     </div>
   );
 }

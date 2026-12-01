@@ -401,10 +401,9 @@ export async function loadDemo() {
               containers.push({
                 containerNumber: `DEMU${String(1000000 + containerSeq++).slice(1)}`,
                 sealNumber: `SL${String(800000 + containerSeq)}`,
-                containerSize: '20FT',
                 totalBags: bagsPerContainer,
-                netWeightKg: '26000',
-                grossWeightKg: add(['26000', mul(String(bagsPerContainer), k.tareWeightKg, 3)], 3),
+                netWeightMt: '26.000',
+                grossWeightMt: mul(add(['26000', mul(String(bagsPerContainer), k.tareWeightKg, 3)], 3), '0.001', 3),
               });
             }
             return { ...l, quantityMt: qty, ...packed(qty, k) };

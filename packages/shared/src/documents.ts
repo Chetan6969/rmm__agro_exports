@@ -590,14 +590,9 @@ export const childDocs = (key: DocKey) => DOC_LIST.filter((d) => d.parent?.doc =
 /** Container columns of a document (its own list, else the invoice's packing-list columns). */
 export const containerFieldsOf = (def: DocDef): FieldDef[] => def.containerFields ?? CONTAINER_FIELDS;
 
+/** The invoice's packing-list columns: the self sealing columns without the stuffing date. */
 export const CONTAINER_FIELDS: FieldDef[] = [
-  { name: 'containerNumber', label: 'Container no.', type: 'text', upper: true, required: true, maxLength: 32 },
-  { name: 'sealNumber', label: 'KLIK SEAL', type: 'text', upper: true, required: true, maxLength: 32 },
-  { name: 'lineSealNumber', label: 'LINE SEAL', type: 'text', upper: true, maxLength: 32 },
-  { name: 'containerSize', label: 'Size', type: 'select', options: ['20FT', '40FT', '40HC'], required: true, default: '20FT' },
-  { name: 'totalBags', label: 'Bags', type: 'integer', required: true },
-  { name: 'netWeightKg', label: 'Net weight (kg)', type: 'decimal', precision: 12, scale: 3, required: true },
-  { name: 'grossWeightKg', label: 'Gross weight (kg)', type: 'decimal', precision: 12, scale: 3, required: true },
+  ...SELF_SEALING_CONTAINER_FIELDS.filter((f) => f.name !== 'stuffingDate'),
 ];
 
 export const statusLabel = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ');
