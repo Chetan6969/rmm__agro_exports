@@ -20,7 +20,7 @@ import {
   type DocListQuery,
 } from './documents.service.js';
 import { documentPdf } from './pdf.js';
-import { readContainerSheet } from './container-import.js';
+import { readContainerFile } from './container-import.js';
 
 type P = { doc: string; id: string };
 
@@ -64,7 +64,7 @@ export async function documentRoutes(app: FastifyInstance) {
     return inTenantTx(ctx, (tx) => draftDocument(tx, ctx, req.params.doc, req.query.from || undefined, req.query.shipment || undefined));
   });
 
-  /** Read a container list from an uploaded Excel / CSV sheet; the rows go back to the form (nothing is saved). */
+  /** Read a container list from an uploaded Excel / CSV / PDF / photo; the rows go back to the form (nothing is saved). */
   app.post<{ Params: P }>('/documents/:doc/containers/import', async (req) => {
     const ctx = requireCtx(req);
     const def = getDoc(req.params.doc);
@@ -74,7 +74,7 @@ export async function documentRoutes(app: FastifyInstance) {
     if (!part) throw badRequest('No file was received', 'Choose the Excel file and upload it again.');
     const buf = await part.toBuffer();
     if (part.file.truncated) throw badRequest(`The file is larger than ${config.maxUploadBytes / 1024 / 1024} MB`, 'Remove extra sheets or images and upload it again.');
-    return readContainerSheet(buf, containerFieldsOf(def));
+    return readContainerFile(buf, part.filename ?? '', containerFieldsOf(def));
   });
 
   /** Fixed prefix / suffix of this document type's number for a date, and the next running number. */

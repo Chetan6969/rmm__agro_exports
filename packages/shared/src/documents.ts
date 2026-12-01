@@ -107,7 +107,7 @@ const commercial: FieldDef[] = [
 export const SELF_SEALING_CONTAINER_FIELDS: FieldDef[] = [
   { name: 'stuffingDate', label: 'Date of stuffing', type: 'date' },
   { name: 'containerNumber', label: 'Container no.', type: 'text', upper: true, required: true, maxLength: 32 },
-  { name: 'sealNumber', label: 'RFID (e-seal) no.', type: 'text', upper: true, maxLength: 32 },
+  { name: 'sealNumber', label: 'KLIK SEAL', type: 'text', upper: true, maxLength: 32 },
   { name: 'netWeightMt', label: 'Net wt (MT)', type: 'decimal', precision: 12, scale: 3 },
   { name: 'grossWeightMt', label: 'Gross wt (MT)', type: 'decimal', precision: 12, scale: 3 },
   { name: 'totalBags', label: 'Total bags', type: 'integer' },
@@ -523,7 +523,7 @@ export const DOC_LIST: DocDef[] = [
   },
   // -------------------------------------------------------------- Self sealing of export goods (per container)
   // A declaration against a commercial invoice listing every container sealed under self-sealing
-  // (stuffing date, RFID e-seal, weights, bags, buyer's seal). Containers come from the invoice,
+  // (stuffing date, KLIK seal, weights, bags, buyer's seal). Containers come from the invoice,
   // can be typed, or read from an Excel sheet.
   {
     key: 'selfSealings',

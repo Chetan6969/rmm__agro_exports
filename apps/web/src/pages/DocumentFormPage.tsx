@@ -3,7 +3,9 @@ import {
   childDocs,
   computeTotals,
   containerCount,
+  cellsFromText,
   containerFieldsOf,
+  parseContainerText,
   DOCS,
   formatAmount,
   getDoc,
@@ -24,7 +26,7 @@ import {
 } from '@rmm/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowUp, FileSpreadsheet, FileText, History, Lock, Package, Pencil, Plus, Printer, Save, Ship, Trash2, Unlock } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { DocNumberInput } from '../components/DocNumberInput';
@@ -1221,11 +1223,15 @@ function TermsEditor({ def, terms, readOnly, update }: { def: DocDef; terms: Ter
   );
 }
 
-/// ---------------------------------------------------------------- containers
+// ---------------------------------------------------------------- containers
 /**
  * The document's container list (its own columns: the invoice's packing list, or the self sealing
- * register). Rows can be typed, removed, or read from an Excel sheet ("Upload Excel" fills an empty
- * list; on a filled one the same container no. is updated and new ones are added).
+ * register). Rows can be typed, pasted, or read from a file:
+ *  - Paste rows copied from Excel / a PDF / a message into any box (or the paste box): each line
+ *    becomes a container row from that row down; a single column of values (e.g. KLIK seals) fills
+ *    that column downwards.
+ *  - "Upload Excel / PDF" reads Excel, CSV, PDF (text or scanned) or a photo.
+ * Rows read from a paste box or a file update the same container no. and add new ones at the end.
  */
 function ContainersEditor({
   def,
@@ -1250,28 +1256,32 @@ function ContainersEditor({
   const mismatch = hasKg && totalNetMt && rows.length && netKg !== '—' && round(mul(totalNetMt, '1000', 3), 3) !== netKg;
   const blank = (): Container => ({ _key: key(), ...Object.fromEntries(fields.filter((f) => f.default !== undefined).map((f) => [f.name, f.default])) });
   const firstSum = fields.findIndex((f) => f.type === 'decimal' || f.type === 'integer');
+  const withKeys = (list: Values[]) => list.map((r) => ({ ...r, _key: key() }) as Container);
+  const plural = (n: number) => `${n} container${n === 1 ? '' : 's'}`;
 
-  const importSheet = async (file: File) => {
+  /** Same container no. → take the new values (blanks do not wipe); new ones go to the end. */
+  const merge = (incoming: Container[]) =>
+    update((rs) => {
+      const kept = rs.filter((r) => String(r.containerNumber ?? '').trim());
+      if (!kept.length) return incoming;
+      const byNo = new Map(incoming.map((r) => [String(r.containerNumber).toUpperCase(), r]));
+      const merged = kept.map((r) => {
+        const no = String(r.containerNumber).toUpperCase();
+        const n = byNo.get(no);
+        if (!n) return r;
+        byNo.delete(no);
+        return { ...r, ...Object.fromEntries(Object.entries(n).filter(([k, v]) => k !== '_key' && v !== null && v !== '')) } as Container;
+      });
+      return [...merged, ...byNo.values()];
+    });
+
+  const importFile = async (file: File) => {
     setImporting(true);
     try {
-      const res = await api.upload<{ rows: Values[]; columns: string[]; skipped: number }>(`/documents/${def.key}/containers/import`, file);
-      const incoming = res.rows.map((r) => ({ ...r, _key: key() }) as Container);
-      update((rs) => {
-        const kept = rs.filter((r) => String(r.containerNumber ?? '').trim());
-        if (!kept.length) return incoming;
-        // same container no. → take the sheet's values; new ones are added at the end
-        const byNo = new Map(incoming.map((r) => [String(r.containerNumber).toUpperCase(), r]));
-        const merged = kept.map((r) => {
-          const no = String(r.containerNumber).toUpperCase();
-          const n = byNo.get(no);
-          if (!n) return r;
-          byNo.delete(no);
-          return { ...r, ...Object.fromEntries(Object.entries(n).filter(([k, v]) => k !== '_key' && v !== null && v !== '')) } as Container;
-        });
-        return [...merged, ...byNo.values()];
-      });
-      toast.success(`${res.rows.length} container${res.rows.length === 1 ? '' : 's'} read from ${file.name}`, {
-        description: `Columns: ${res.columns.join(', ')}${res.skipped ? ` · ${res.skipped} other row${res.skipped === 1 ? '' : 's'} skipped` : ''}`,
+      const res = await api.upload<{ rows: Values[]; columns: string[]; skipped: number; source: string }>(`/documents/${def.key}/containers/import`, file);
+      merge(withKeys(res.rows));
+      toast.success(`${plural(res.rows.length)} read from ${file.name}`, {
+        description: `${res.source} · filled: ${res.columns.join(', ')}${res.skipped ? ` · ${res.skipped} other row${res.skipped === 1 ? '' : 's'} skipped` : ''}`,
       });
     } catch (e) {
       showError(e);
@@ -1279,6 +1289,55 @@ function ContainersEditor({
       setImporting(false);
       if (fileRef.current) fileRef.current.value = '';
     }
+  };
+
+  /**
+   * Paste into row `i`, column `col`. Several lines or tab-separated cells are spread out: rows with
+   * container numbers become container rows from row `i` down; anything else fills the cells like a
+   * sheet (right and down from the box). A single value pastes normally.
+   */
+  const pasteAt = (i: number, col: number) => (e: ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData('text/plain');
+    if (!/[\t\n\r]/.test(text.replace(/[\r\n]+$/, ''))) return;
+    e.preventDefault();
+    const parsed = parseContainerText(text, fields);
+    if (parsed.rows.length) {
+      const incoming = withKeys(parsed.rows);
+      const nos = new Set(incoming.map((r) => String(r.containerNumber)));
+      update((rs) => {
+        const before = rs.slice(0, i).filter((r) => !nos.has(String(r.containerNumber ?? '')));
+        const after = rs.slice(i + incoming.length).filter((r) => !nos.has(String(r.containerNumber ?? '')));
+        return [...before, ...incoming, ...after];
+      });
+      toast.success(`${plural(parsed.rows.length)} pasted`, { description: `filled: ${parsed.columns.join(', ')}` });
+      return;
+    }
+    // no container numbers: fill like a spreadsheet from this box
+    const grid = cellsFromText(text);
+    update((rs) => {
+      const out = [...rs];
+      grid.forEach((cells, r) => {
+        while (out.length <= i + r) out.push(blank());
+        const row = { ...out[i + r] };
+        cells.forEach((v, c) => {
+          const f = fields[col + c];
+          if (f && v !== '') row[f.name] = f.upper ? v.toUpperCase() : v;
+        });
+        out[i + r] = row;
+      });
+      return out;
+    });
+  };
+
+  const pasteBox = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    e.preventDefault();
+    const parsed = parseContainerText(e.clipboardData.getData('text/plain'), fields);
+    if (!parsed.rows.length) {
+      toast.error('No container numbers found in what you pasted', { description: 'Copy the rows that hold container numbers like TLXU2506970.' });
+      return;
+    }
+    merge(withKeys(parsed.rows));
+    toast.success(`${plural(parsed.rows.length)} pasted`, { description: `filled: ${parsed.columns.join(', ')}` });
   };
 
   return (
@@ -1301,7 +1360,7 @@ function ContainersEditor({
               {rows.map((r, i) => (
                 <tr key={r._key}>
                   <td className="py-0.5 pr-2 text-slate-400 tabular-nums">{i + 1}</td>
-                  {fields.map((f) => (
+                  {fields.map((f, col) => (
                     <td key={f.name} className="py-0.5 pr-2">
                       {f.type === 'select' ? (
                         <select className="field-input" disabled={readOnly} value={String(r[f.name] ?? f.default ?? '')} onChange={(e) => set(i, f.name, e.target.value)} aria-label={f.label}>
@@ -1317,6 +1376,7 @@ function ContainersEditor({
                           inputMode={f.type === 'decimal' ? 'decimal' : f.type === 'integer' ? 'numeric' : undefined}
                           value={String(r[f.name] ?? '')}
                           onChange={(e) => set(i, f.name, f.upper ? e.target.value.toUpperCase() : e.target.value)}
+                          onPaste={pasteAt(i, col)}
                           aria-label={f.label}
                         />
                       )}
@@ -1344,27 +1404,35 @@ function ContainersEditor({
       )}
       {mismatch && <div className="text-[12px] text-amber-700">Container net weight ({netKg} kg) differs from the invoice net weight ({round(mul(totalNetMt!, '1000', 3), 3)} kg).</div>}
       {!readOnly && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button icon={<Plus className="size-3.5" />} onClick={() => update((rs) => [...rs, blank()])}>
-            Add container
-          </Button>
-          <Button icon={<FileSpreadsheet className="size-3.5" />} disabled={importing} onClick={() => fileRef.current?.click()}>
-            {importing ? 'Reading…' : 'Upload Excel'}
-          </Button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".xlsx,.xls,.xlsm,.csv"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void importSheet(file);
-            }}
+        <>
+          <textarea
+            className="field-input h-[52px] w-full resize-none border-dashed bg-slate-50/60 text-[12.5px] placeholder:text-slate-400"
+            placeholder={`Paste container rows here (copied from Excel, a PDF or a message) — every line becomes a container: ${fields.map((f) => f.label).join(', ')}`}
+            value=""
+            onChange={() => undefined}
+            onPaste={pasteBox}
+            aria-label="Paste container rows"
           />
-          <span className="text-[11.5px] text-slate-400">
-            Excel with a heading row: Container no., {fields.filter((f) => f.name !== 'containerNumber').map((f) => f.label).join(', ')}
-          </span>
-        </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button icon={<Plus className="size-3.5" />} onClick={() => update((rs) => [...rs, blank()])}>
+              Add container
+            </Button>
+            <Button icon={<FileSpreadsheet className="size-3.5" />} disabled={importing} onClick={() => fileRef.current?.click()}>
+              {importing ? 'Reading…' : 'Upload Excel / PDF'}
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".xlsx,.xls,.xlsm,.csv,.pdf,.png,.jpg,.jpeg,.webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void importFile(file);
+              }}
+            />
+            <span className="text-[11.5px] text-slate-400">Excel, CSV, PDF or a photo of the list · pasting several lines into any box fills the rows below it</span>
+          </div>
+        </>
       )}
     </div>
   );

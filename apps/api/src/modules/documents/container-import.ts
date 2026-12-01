@@ -1,154 +1,118 @@
 /**
- * Read a document's container list from an Excel / CSV sheet (e.g. the self sealing register).
+ * Read a document's container list from an uploaded file — Excel / CSV, a PDF (text or scanned), or
+ * a photo — for the self sealing register and the invoice's packing list.
  *
- * The header row is found by its column names (Container no., RFID / Seal, Net, Gross, Bags, Date of
- * stuffing, "<buyer> SEAL NO."), anywhere in the first rows of any sheet. Weights are converted to the
- * field's unit (kg or MT) from the column heading, else from the size of the figure. Values such as
- * "570 Bag" or "14-Feb-26" are cleaned up; the TOTAL row and blank rows are skipped.
+ * The file is turned into rows of cells and handed to the shared reader (`parseContainerRows`),
+ * which places columns by their headings and recognises the rest by shape (container no., KLIK seal,
+ * buyer seal, date, weights, bags). The web form uses the same reader for pasted rows.
+ *  - Excel: every sheet, cell by cell (real date cells become dates, not serial numbers).
+ *  - PDF with a text layer: words are put back into rows by their position on the page (a PDF's plain
+ *    text lists table cells one per line).
+ *  - Scanned PDF / photo: offline OCR, one row per text line.
  */
-import type { FieldDef } from '@rmm/shared';
+import { parseContainerRows, type ContainerParse, type FieldDef } from '@rmm/shared';
+import * as mupdf from 'mupdf';
 import * as XLSX from 'xlsx';
 import { badRequest } from '../../core/errors.js';
+import { detectKind, readDocument } from '../intake/read.js';
 
-type Row = Record<string, unknown>;
+export type ContainerImport = ContainerParse & { source: string };
 
-const norm = (v: unknown) =>
-  String(v ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
-/** Which field a column heading belongs to (null = not a container column). */
-function fieldForHeading(h: string, names: Set<string>, taken: Set<string>): string | null {
-  const has = (n: string) => names.has(n) && !taken.has(n);
-  if (!h) return null;
-  if (/stuff/.test(h) && has('stuffingDate')) return 'stuffingDate';
-  if (/rfid|e-?seal/.test(h) && has('sealNumber')) return 'sealNumber';
-  if (/container/.test(h) && /(no|number|#)\b|^container$/.test(h) && has('containerNumber')) return 'containerNumber';
-  if (/\bnet\b/.test(h)) return has('netWeightMt') ? 'netWeightMt' : has('netWeightKg') ? 'netWeightKg' : null;
-  if (/gross/.test(h)) return has('grossWeightMt') ? 'grossWeightMt' : has('grossWeightKg') ? 'grossWeightKg' : null;
-  if (/bag/.test(h) && has('totalBags')) return 'totalBags';
-  if (/size|type/.test(h) && has('containerSize')) return 'containerSize';
-  if (/seal/.test(h)) {
-    // a plain "Seal no." is the container seal; a named one ("AL MAHA SEAL NO.", "buyer seal") is the buyer's own
-    const plain = /^(line |carrier |shipping )?seal( no\.?| number| #)?$/.test(h);
-    if (plain && has('sealNumber')) return 'sealNumber';
-    if (has('buyerSealNumber')) return 'buyerSealNumber';
-    if (has('sealNumber')) return 'sealNumber';
-  }
-  if (/^date$/.test(h) && has('stuffingDate')) return 'stuffingDate';
-  return null;
-}
-
-const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-const iso = (y: number, m: number, d: number) => {
-  if (y < 100) y += 2000;
-  if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 2000 && y <= 2100)) return null;
-  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-};
-
-/** Excel serial, Date, "14-Feb-26", "14/02/2026", "2026-02-14" → "YYYY-MM-DD". */
-function toDate(v: unknown): string | null {
-  if (v === null || v === undefined || v === '') return null;
-  if (typeof v === 'number') {
-    const p = XLSX.SSF.parse_date_code(v);
-    return p ? iso(p.y, p.m, p.d) : null;
-  }
-  if (v instanceof Date) return iso(v.getFullYear(), v.getMonth() + 1, v.getDate());
-  const s = String(v).trim();
-  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
-  if (m) return iso(+m[1], +m[2], +m[3]);
-  m = /^(\d{1,2})[-/. ]([A-Za-z]{3})[A-Za-z]*[-/. ](\d{2,4})$/.exec(s);
-  if (m && MONTHS[m[2].toLowerCase()]) return iso(+m[3], MONTHS[m[2].toLowerCase()], +m[1]);
-  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(s);
-  if (m) return iso(+m[3], +m[2], +m[1]); // Indian order: day first
-  return null;
-}
-
-/** "22.800", "23,256 kg", 22.8 → "22.8" (digits and one decimal point only). */
-function toNumber(v: unknown): string | null {
-  if (v === null || v === undefined || v === '') return null;
-  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : null;
-  const s = String(v).replace(/,/g, '').match(/-?\d+(\.\d+)?/);
-  return s ? s[0] : null;
-}
-
-const round = (n: number, scale: number) => {
-  const f = 10 ** scale;
-  return (Math.round(n * f) / f).toFixed(scale);
-};
-
-export function readContainerSheet(buf: Buffer, fields: FieldDef[]): { rows: Row[]; columns: string[]; skipped: number } {
+/** Each sheet as rows of display text; date-formatted numbers become YYYY-MM-DD. */
+function sheetGrids(buf: Buffer): string[][][] {
   let wb: XLSX.WorkBook;
   try {
-    wb = XLSX.read(buf, { type: 'buffer', cellDates: false, dense: true });
+    wb = XLSX.read(buf, { type: 'buffer', cellDates: false, cellNF: true, dense: true });
   } catch {
-    throw badRequest('This file could not be read as a spreadsheet', 'Upload the container list as an Excel file (.xlsx / .xls) or CSV.');
+    throw badRequest('This file could not be read as a spreadsheet', 'Upload the container list as Excel (.xlsx / .xls), CSV or PDF.');
   }
-  const names = new Set(fields.map((f) => f.name));
-  const byName = new Map(fields.map((f) => [f.name, f]));
-
-  for (const sheetName of wb.SheetNames) {
-    const grid = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheetName], { header: 1, raw: true, blankrows: false, defval: null });
-    // header row: the first of the top 40 rows that names the container number and at least one more column
-    for (let hr = 0; hr < Math.min(grid.length, 40); hr++) {
-      const taken = new Set<string>();
-      const cols: { idx: number; field: string; heading: string }[] = [];
-      (grid[hr] ?? []).forEach((cell, idx) => {
-        const heading = norm(cell);
-        const field = fieldForHeading(heading, names, taken);
-        if (field) {
-          taken.add(field);
-          cols.push({ idx, field, heading });
+  return wb.SheetNames.map((name) => {
+    const ws = wb.Sheets[name];
+    const data = (ws['!data'] ?? []) as (XLSX.CellObject | undefined)[][];
+    return Array.from(data, (row) =>
+      Array.from(row ?? [], (c) => {
+        if (!c) return '';
+        if (c.t === 'n' && typeof c.v === 'number' && c.z && XLSX.SSF.is_date(String(c.z))) {
+          const p = XLSX.SSF.parse_date_code(c.v);
+          if (p) return iso(p.y, p.m, p.d);
         }
-      });
-      if (!taken.has('containerNumber') || cols.length < 2) continue;
-
-      const rows: Row[] = [];
-      let skipped = 0;
-      for (const r of grid.slice(hr + 1)) {
-        const cno = String(r?.[cols.find((c) => c.field === 'containerNumber')!.idx] ?? '')
-          .replace(/\s+/g, '')
-          .toUpperCase();
-        if (!cno || !/\d/.test(cno) || /TOTAL/.test(cno)) {
-          if (r?.some((x) => x !== null && String(x).trim() !== '')) skipped++;
-          continue;
-        }
-        const row: Row = {};
-        for (const c of cols) {
-          const f = byName.get(c.field)!;
-          const raw = r?.[c.idx];
-          if (f.type === 'date') row[c.field] = toDate(raw);
-          else if (f.type === 'integer') {
-            const n = toNumber(raw);
-            row[c.field] = n === null ? null : Math.round(Number(n));
-          } else if (f.type === 'decimal') {
-            const n = toNumber(raw);
-            if (n === null) row[c.field] = null;
-            else {
-              const wantKg = /Kg$/.test(c.field);
-              const saysKg = /\bkgs?\b/.test(c.heading);
-              const saysMt = /\b(mt|ton|tons|tonnes?)\b/.test(c.heading);
-              const isKg = saysKg || (!saysMt && Number(n) > 1000); // a container holds ~20–28 MT, i.e. ~20,000+ kg
-              const value = wantKg === isKg ? Number(n) : wantKg ? Number(n) * 1000 : Number(n) / 1000;
-              row[c.field] = round(value, f.scale ?? 3);
-            }
-          } else if (f.type === 'select') {
-            const s = String(raw ?? '').toUpperCase();
-            row[c.field] = f.options?.find((o) => s.replace(/\s|'/g, '').includes(o.replace(/\s/g, ''))) ?? f.default ?? null;
-          } else {
-            const s = String(raw ?? '').trim();
-            row[c.field] = s ? (f.upper ? s.toUpperCase() : s) : null;
-          }
-        }
-        row.containerNumber = cno;
-        for (const f of fields) if (row[f.name] === undefined) row[f.name] = f.default ?? null;
-        rows.push(row);
-      }
-      if (rows.length) return { rows, columns: cols.map((c) => byName.get(c.field)!.label), skipped };
-    }
-  }
-  throw badRequest('No container list was found in this file', {
-    hint: 'The sheet needs a heading row with "Container no." and columns such as RFID / Seal, Net wt, Gross wt, Total bags.',
+        if (c.t === 'd' && c.v instanceof Date) return iso(c.v.getUTCFullYear(), c.v.getUTCMonth() + 1, c.v.getUTCDate());
+        return String(c.w ?? c.v ?? '').trim();
+      }),
+    );
   });
+}
+
+/** PDF text layer → rows: words on (about) the same height form one row, ordered left to right. */
+function pdfGrid(buf: Buffer): { grid: string[][]; textPages: number; pages: number } {
+  const doc = mupdf.Document.openDocument(buf, 'application/pdf');
+  const pages = doc.countPages();
+  const grid: string[][] = [];
+  let textPages = 0;
+  for (let i = 0; i < pages; i++) {
+    const page = doc.loadPage(i);
+    const json = JSON.parse(page.toStructuredText('preserve-whitespace').asJSON()) as {
+      blocks?: { lines?: { bbox: { x: number; y: number; w: number; h: number }; text: string }[] }[];
+    };
+    const items: { x: number; y: number; h: number; t: string }[] = [];
+    for (const b of json.blocks ?? []) for (const l of b.lines ?? []) if (l.text.trim()) items.push({ x: l.bbox.x, y: l.bbox.y + l.bbox.h / 2, h: l.bbox.h, t: l.text.trim() });
+    if (items.reduce((n, it) => n + it.t.length, 0) < 40) continue;
+    textPages++;
+    items.sort((a, b) => a.y - b.y || a.x - b.x);
+    const rows: { y: number; cells: { x: number; t: string }[] }[] = [];
+    for (const it of items) {
+      const tol = Math.max(3, it.h * 0.45);
+      const row = rows.find((r) => Math.abs(r.y - it.y) <= tol);
+      if (row) row.cells.push({ x: it.x, t: it.t });
+      else rows.push({ y: it.y, cells: [{ x: it.x, t: it.t }] });
+    }
+    for (const r of rows.sort((a, b) => a.y - b.y)) grid.push(r.cells.sort((a, b) => a.x - b.x).map((c) => c.t));
+  }
+  return { grid, textPages, pages };
+}
+
+/** OCR text → one cell per line (positions are not reliable, so the shapes of the values decide). */
+const linesGrid = (text: string) =>
+  text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((l) => [l.trim()]);
+
+/** Read the container rows from an uploaded file for the given container columns. */
+export async function readContainerFile(buf: Buffer, fileName: string, fields: FieldDef[]): Promise<ContainerImport> {
+  const kind = detectKind(buf, fileName || 'upload');
+  let best: ContainerImport | null = null;
+  const consider = (r: ContainerParse, source: string) => {
+    if (!best || r.rows.length > best.rows.length) best = { ...r, source };
+  };
+  if (!kind) throw badRequest('This file type cannot be read', 'Upload Excel (.xlsx / .xls), CSV, PDF, or a photo (JPG / PNG) of the container list.');
+  if (kind.kind === 'xlsx' || kind.kind === 'xls') {
+    for (const g of sheetGrids(buf)) consider(parseContainerRows(g, fields), 'Excel');
+  } else if (kind.kind === 'text') {
+    // CSV / text: a sheet reader handles quoted CSV; plain text falls back to lines
+    for (const g of sheetGrids(buf)) consider(parseContainerRows(g, fields), 'CSV');
+    if (!best || !(best as ContainerImport).rows.length) consider(parseContainerRows(linesGrid(buf.toString('utf8')), fields), 'text');
+  } else if (kind.kind === 'pdf') {
+    const { grid, textPages } = pdfGrid(buf);
+    if (textPages) consider(parseContainerRows(grid.map((cells) => [cells.join('  ')]), fields), 'PDF');
+    if (!best || !(best as ContainerImport).rows.length) {
+      const r = await readDocument(buf, 'pdf', kind.mime); // scanned pages → OCR
+      consider(parseContainerRows(linesGrid(r.text), fields), r.method === 'text' ? 'PDF' : 'scanned PDF (OCR)');
+    }
+  } else if (kind.kind === 'image') {
+    const r = await readDocument(buf, 'image', kind.mime);
+    consider(parseContainerRows(linesGrid(r.text), fields), 'photo (OCR)');
+  } else {
+    throw badRequest('This file type cannot be read', 'Upload Excel (.xlsx / .xls), CSV, PDF, or a photo (JPG / PNG) of the container list.');
+  }
+  const found = best as ContainerImport | null;
+  if (!found || !found.rows.length) {
+    throw badRequest('No container numbers were found in this file', {
+      hint: 'Each row needs a container number like TLXU2506970. Check that the file is the container list (for a scan, a clearer copy helps).',
+    });
+  }
+  return found;
 }

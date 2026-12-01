@@ -1138,7 +1138,7 @@ function dmy(v: unknown, long = false): string {
 
 /**
  * Self sealing declaration (CBEC circular F.No 450/08/2015 Cus. IV) for one commercial invoice:
- * the standard certificate paragraph, then one row per container (stuffing date, RFID e-seal,
+ * the standard certificate paragraph, then one row per container (stuffing date, KLIK (one-time-lock) seal,
  * weights in MT, bags, the buyer's seal) with a total row, and the signature.
  */
 function selfSealing(data: PrintData, ci: Row | null): Promise<Buffer> {
@@ -1164,7 +1164,7 @@ function selfSealing(data: PrintData, ci: Row | null): Promise<Buffer> {
       w.y = pdf.y + 14;
 
       // bordered table
-      const heads = ['S.N.', 'Date of stuffing', 'Container no.', 'RFID', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', str(d.sealColumnTitle).trim() || "BUYER'S SEAL NO."];
+      const heads = ['S.N.', 'Date of stuffing', 'Container no.', 'KLIK SEAL', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', str(d.sealColumnTitle).trim() || "BUYER'S SEAL NO."];
       const widths = [26, 62, 82, 78, 58, 60, 58, RIGHT - LEFT - (26 + 62 + 82 + 78 + 58 + 60 + 58)];
       const xs = widths.reduce<number[]>((acc, _w, i) => [...acc, i ? acc[i - 1] + widths[i - 1] : LEFT], []);
       const align = (i: number): 'left' | 'center' | 'right' => (i >= 4 && i <= 6 ? 'right' : 'center');
