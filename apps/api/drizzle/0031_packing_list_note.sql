@@ -1,0 +1,1 @@
+ALTER TABLE "commercial_invoices" ADD COLUMN "packing_list_note" text;

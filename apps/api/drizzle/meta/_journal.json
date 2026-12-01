@@ -218,6 +218,13 @@
       "when": 1796113508232,
       "tag": "0030_packing_list_drop_kg",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796114552357,
+      "tag": "0031_packing_list_note",
+      "breakpoints": true
     }
   ]
 }

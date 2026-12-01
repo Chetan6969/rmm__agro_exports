@@ -403,6 +403,13 @@ export const DOC_LIST: DocDef[] = [
       { name: 'marksNumbers', label: 'Marks & numbers', type: 'textarea', hidden: true },
       { name: 'goodsDescription', label: 'Goods description (printed above the lines)', type: 'textarea', span: 2, hidden: true },
       {
+        name: 'packingListNote',
+        label: 'Packing list note',
+        type: 'textarea',
+        span: 2,
+        help: 'Printed on the packing list under the goods, e.g. "2% of inner and outer packages / bags shipped free of charge"',
+      },
+      {
         name: 'includeShippingCharges',
         label: 'Include shipping charges',
         type: 'boolean',
