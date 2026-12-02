@@ -68,7 +68,7 @@ export function BuyerPoPage() {
     { key: 'lc', label: 'LC', done: !!d.lcNumber, hint: d.lcNumber ? String(d.lcNumber) : 'Upload the LC' },
     { key: 'plan', label: 'Planning', done: p.lots > 0, hint: p.lots ? `${p.lots} lots · ${p.containers} containers` : 'Make the lot plan', to: `/buyer-pos/${id}/plan` },
     { key: 'pack', label: 'Packaging', done: p.packagingLines > 0 && p.packagingToOrder === 0, hint: p.packagingLines ? `${p.packagingLines - p.packagingToOrder}/${p.packagingLines} ordered` : 'Bags, tags, seals', to: `/buyer-pos/${id}/packaging` },
-    { key: 'lots', label: 'Lots & shipping', done: p.lots > 0 && p.shipped === p.lots, hint: p.lots ? `${p.shipped}/${p.lots} shipped` : 'After planning', to: `/orders/${id}` },
+    { key: 'lots', label: 'Lots & shipping', done: p.lots > 0 && p.shipped === p.lots, hint: p.lots ? `${p.shipped}/${p.lots} shipped` : 'After planning', to: `/buyer-pos/${id}/lots` },
   ];
 
   return (
@@ -130,7 +130,7 @@ export function BuyerPoPage() {
                 ? { text: 'work out the packaging — bags, inner bags, tags, strips, seals and master bags, with the 2% spare.', label: 'Work out packaging', to: `/buyer-pos/${id}/packaging` }
                 : p.packagingToOrder > 0
                   ? { text: `order the packaging — ${p.packagingToOrder} item(s) still to order. Choose the suppliers and make the purchase orders.`, label: 'Order packaging', to: `/buyer-pos/${id}/packaging` }
-                  : null;
+                  : { text: `ship the lots — ${p.shipped}/${p.lots} shipped. Make each lot's invoice, then add booking, shipping bill, BL and documents.`, label: 'Lots & shipping', to: `/buyer-pos/${id}/lots` };
           return next ? (
             <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md bg-emerald-50 px-3 py-2.5">
               <span className="flex-1 text-[13px] text-emerald-900">

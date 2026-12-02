@@ -26,35 +26,62 @@ export interface PlanLineInput {
 }
 
 export interface PlanOptions {
-  /** Most containers in one lot (one booking / one invoice). */
+  /** Most containers in a lot as a rule (the LC's limit when it gives one). */
   maxContainersPerLot: number;
+  /** Fewest containers a lot is normally made of (default: the same as the most). */
+  minContainersPerLot?: number;
+  /** The lot size the plan aims for (the average). */
+  targetContainersPerLot?: number;
+  /** Most containers a lot may take as an exception, so no tiny piece is left over. */
+  hardMaxContainersPerLot?: number;
   /** Used when the packing master has no container load. */
   defaultContainerLoadMt: number;
-  /** Target % of each order line (100 = the order quantity). */
+  /** The most the whole plan may ship, as % of the order (102 = up to 2% extra); with fitLots the plan fills up to it. */
   planPct?: number;
-  /** ± % a packing's planned quantity may differ from the order (the LC tolerance, e.g. 2). */
+  /** ± % each packing may differ from its order (the LC tolerance, e.g. 2). */
   tolerancePct?: number;
-  /** Within the tolerance, add or drop whole containers so the lots come out full. */
+  /** Fill the plan up towards planPct with whole containers, every packing within ± tolerance. */
   fitLots?: boolean;
   /** A line split across two lots never leaves a piece smaller than this many containers. */
   minPiece?: number;
   /** Containers chosen by hand for an order line (lineId → containers), instead of the worked-out count. */
   overrides?: Record<string, number>;
   /**
-   * 'port' = destination by destination, every packing of a port together (one port → as few lots as possible);
-   * 'order' = lines in the order of the PO (packing by packing, port by port); 'dispatch' = by dispatch window first.
+   * 'size' = biggest packing first (the 40 KG lots, then 10 KG, 5 KG …), port by port within a size;
+   * 'port' = destination by destination, every packing of a port together;
+   * 'order' = the order of the PO lines; 'dispatch' = earliest dispatch window first.
    */
-  sequence?: 'port' | 'order' | 'dispatch';
+  sequence?: 'size' | 'port' | 'order' | 'dispatch';
 }
 
-export const DEFAULT_PLAN_OPTIONS: PlanOptions = { maxContainersPerLot: 25, defaultContainerLoadMt: 23, planPct: 100, tolerancePct: 2, fitLots: true, minPiece: 2, sequence: 'port' };
+/** Lot sizes: aim 23, normally 22–24, 25 as an exception; with an LC limit of N a lot: aim N, N−2 … N, N+2 as an exception. */
+export function lotSizes(lcMax?: number | null) {
+  return lcMax && lcMax > 0 ? { min: Math.max(1, lcMax - 2), target: lcMax, max: lcMax, hardMax: lcMax + 2 } : { min: 22, target: 23, max: 24, hardMax: 25 };
+}
 
-/** Containers for one order line on its own: (quantity × plan %) ÷ container load, to the nearest whole container. */
+const STD = lotSizes(null);
+export const DEFAULT_PLAN_OPTIONS: PlanOptions = {
+  maxContainersPerLot: STD.max,
+  minContainersPerLot: STD.min,
+  targetContainersPerLot: STD.target,
+  hardMaxContainersPerLot: STD.hardMax,
+  defaultContainerLoadMt: 23,
+  planPct: 102,
+  tolerancePct: 2,
+  fitLots: true,
+  minPiece: 2,
+  sequence: 'size',
+};
+
+/**
+ * Containers for one order line on its own, to the nearest whole container: of the order quantity when the plan
+ * is fitted afterwards (fitLots), else of quantity × plan %.
+ */
 export function lineContainers(l: Pick<PlanLineInput, 'lineId' | 'quantityMt' | 'containerLoadMt'>, opts: PlanOptions = DEFAULT_PLAN_OPTIONS) {
   const load = l.containerLoadMt > 0 ? l.containerLoadMt : opts.defaultContainerLoadMt;
   const hand = l.lineId ? opts.overrides?.[l.lineId] : undefined;
   if (hand !== undefined && hand >= 0) return { load, containers: Math.floor(hand), byHand: true };
-  const pct = (opts.planPct ?? 100) / 100;
+  const pct = opts.fitLots ? 1 : (opts.planPct ?? 100) / 100;
   return { load, containers: l.quantityMt > 0 ? Math.max(1, Math.round(r3((l.quantityMt * pct) / load))) : 0, byHand: false };
 }
 
@@ -62,25 +89,26 @@ export interface LineContainers {
   load: number;
   containers: number;
   byHand: boolean;
-  /** Containers added (+) or dropped (−) within the tolerance to fill the lots. */
+  /** Containers added (+) or dropped (−) by the fitting. */
   adjusted: number;
 }
 
 /** Packing of a line, for grouping (the LC tolerance applies per packing). */
 const packKey = (l: PlanLineInput) => l.packingTypeId ?? l.packingName ?? '?';
+/** Size of the retail pack: 10 for "4 × 10 KG" (40 kg outer, 4 packs), 40 for a 40 KG bag. */
+const unitKg = (l: PlanLineInput) => (l.packKg > 0 ? l.packKg / Math.max(1, l.innerPacks || 1) : 0);
 
 /**
- * Containers for every order line (same order as `input`). Each line starts at its own rounded count; then,
- * with `fitLots`, whole containers are added or dropped so the total fills complete lots — but every packing
- * stays within ± tolerance % of what was ordered, and lines set by hand are never touched.
+ * Containers for every order line (same order as `input`). Each line starts at its rounded order quantity; with
+ * `fitLots` every packing is brought within ± tolerance of its order, and whole containers are added — never past
+ * plan % of the whole order (102 = up to 2% extra) — to the packing furthest below its order. Lines set by hand
+ * are never touched.
  */
 export function planContainers(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLAN_OPTIONS): LineContainers[] {
   const out: LineContainers[] = input.map((l) => ({ ...lineContainers(l, opts), adjusted: 0 }));
+  if (!opts.fitLots) return out;
   const tol = Math.max(0, opts.tolerancePct ?? 0) / 100;
-  const max = Math.max(1, Math.floor(opts.maxContainersPerLot));
-  if (!opts.fitLots || !tol) return out;
-  const pct = (opts.planPct ?? 100) / 100;
-  // per packing: lines that may move, the order, and how far the plan may go (in containers)
+  const cap = (input.reduce((s, l) => s + Math.max(0, l.quantityMt), 0) * (opts.planPct ?? 100)) / 100;
   const groups = new Map<string, { idx: number[]; orderMt: number; fixedMt: number; load: number }>();
   input.forEach((l, i) => {
     if (l.quantityMt <= 0) return;
@@ -94,12 +122,13 @@ export function planContainers(input: PlanLineInput[], opts: PlanOptions = DEFAU
   const band = [...groups.values()]
     .filter((g) => g.idx.length)
     .map((g) => {
-      const lo = Math.max(g.idx.length, Math.ceil(r3((g.orderMt * (1 - tol) - g.fixedMt) / g.load) - 1e-9));
-      const hi = Math.max(lo, Math.floor(r3((g.orderMt * (1 + tol) - g.fixedMt) / g.load) + 1e-9));
+      let lo = Math.max(g.idx.length, Math.ceil(r3((g.orderMt * (1 - tol) - g.fixedMt) / g.load) - 1e-9));
+      let hi = Math.floor(r3((g.orderMt * (1 + tol) - g.fixedMt) / g.load) + 1e-9);
+      // no whole number of containers fits the band: either side of it — the cap on the total decides (extra if it fits)
+      if (hi < lo) [lo, hi] = [Math.max(g.idx.length, hi), Math.max(g.idx.length, lo)];
       return { g, lo, hi };
     });
-  // the line of a packing that most wants one more (+1) or one less (−1) container
-  const want = (i: number) => (input[i].quantityMt * pct) / out[i].load - out[i].containers;
+  const want = (i: number) => input[i].quantityMt / out[i].load - out[i].containers;
   const step = (b: (typeof band)[number], dir: 1 | -1) => {
     const i = [...b.g.idx].filter((x) => dir > 0 || out[x].containers > 1).sort((a, c) => (want(c) - want(a)) * dir)[0];
     if (i === undefined) return false;
@@ -107,40 +136,28 @@ export function planContainers(input: PlanLineInput[], opts: PlanOptions = DEFAU
     out[i].adjusted += dir;
     return true;
   };
+  const share = (b: (typeof band)[number]) => (b.g.fixedMt + free(b.g) * b.g.load) / b.g.orderMt;
+  const totalMt = () => out.reduce((s, x) => s + x.containers * x.load, 0);
   // 1. every packing inside its band
   for (const b of band) {
     while (free(b.g) < b.lo && step(b, 1));
     while (free(b.g) > b.hi && step(b, -1));
   }
-  // 2. the nearest total of full lots the bands allow
-  const total = out.reduce((s, x) => s + x.containers, 0);
-  const fixed = total - band.reduce((s, b) => s + free(b.g), 0);
-  const lo = fixed + band.reduce((s, b) => s + b.lo, 0);
-  const hi = fixed + band.reduce((s, b) => s + b.hi, 0);
-  const options: number[] = [];
-  for (let m = Math.ceil(lo / max) * max; m <= hi; m += max) options.push(m);
-  if (!options.length) return out;
-  const target = options.sort((a, c) => Math.abs(a - total) - Math.abs(c - total) || c - a)[0];
-  let delta = target - total;
-  while (delta !== 0) {
-    const dir: 1 | -1 = delta > 0 ? 1 : -1;
-    // the packing furthest from its order in that direction, with room left in its band
-    const pick = band
-      .filter((b) => (dir > 0 ? free(b.g) < b.hi : free(b.g) > b.lo))
-      .sort((a, c) => {
-        const gap = (b: (typeof band)[number]) => (b.g.orderMt * pct - b.g.fixedMt - free(b.g) * b.g.load) / b.g.load;
-        return (gap(c) - gap(a)) * dir;
-      })[0];
-    if (!pick || !step(pick, dir)) break;
-    delta -= dir;
+  // 2. not over the cap: drop from the packing most over its order
+  while (totalMt() > cap + 1e-6) {
+    const b = band.filter((x) => free(x.g) > x.lo).sort((a, c) => share(c) - share(a))[0];
+    if (!b || !step(b, -1)) break;
+  }
+  // 3. up to the cap: one container at a time to the packing furthest below its order, while it fits
+  for (;;) {
+    const room = cap - totalMt();
+    const b = band.filter((x) => free(x.g) < x.hi && x.g.load <= room + 1e-6).sort((a, c) => share(a) - share(c))[0];
+    if (!b || !step(b, 1)) break;
   }
   return out;
 }
 
-/**
- * Order lines in the order lots are filled: 'port' keeps every packing of a destination together (ports in the
- * order the PO first names them), 'order' follows the PO, 'dispatch' takes the earliest dispatch window first.
- */
+/** Order lines in the order lots are filled (see PlanOptions.sequence). */
 function fillOrder(input: PlanLineInput[], sequence: PlanOptions['sequence']) {
   const ports: string[] = [];
   for (const l of input) {
@@ -148,9 +165,15 @@ function fillOrder(input: PlanLineInput[], sequence: PlanOptions['sequence']) {
     if (!ports.includes(p)) ports.push(p);
   }
   return input
-    .map((l, i) => ({ l, i, w: dispatchWindow(l.dispatchBy), p: ports.indexOf((l.portId ?? l.portName ?? '').toString()) }))
+    .map((l, i) => ({ l, i, w: dispatchWindow(l.dispatchBy), p: ports.indexOf((l.portId ?? l.portName ?? '').toString()), u: unitKg(l) }))
     .filter((x) => x.l.quantityMt > 0)
-    .sort((a, b) => (sequence === 'dispatch' ? a.w.key.localeCompare(b.w.key) : 0) || (sequence === 'port' ? a.p - b.p : 0) || a.i - b.i);
+    .sort(
+      (a, b) =>
+        (sequence === 'dispatch' ? a.w.key.localeCompare(b.w.key) : 0) ||
+        (sequence === 'size' ? b.u - a.u : 0) ||
+        (sequence === 'port' || sequence === 'size' ? a.p - b.p : 0) ||
+        a.i - b.i,
+    );
 }
 
 export interface PlannedLotLine extends Omit<PlanLineInput, 'quantityMt'> {
@@ -184,21 +207,33 @@ export function dispatchWindow(date: string | null): { key: string; label: strin
 }
 
 /**
- * The export head's plan (the "Planning" sheet): every order line becomes whole 20' containers (planContainers:
- * the plan %, then fitted within the LC tolerance so lots come out full), then the lines fill lots of at most N
- * containers one after another — port by port by default, so the packings of one destination share a lot. A line
- * may run on into the next lot, but never leaves a piece smaller than `minPiece` containers in either lot — then
- * the whole line starts the next lot instead.
+ * The export head's plan (the "Planning" sheet): every order line becomes whole 20' containers (planContainers),
+ * then the lines fill lots one after another — biggest packing first by default. The number of lots is the total
+ * ÷ the aimed lot size; lots stay between the normal least and most, and may go up to the exceptional most so a
+ * line never leaves a piece smaller than `minPiece` containers behind.
  */
 export function planLots(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLAN_OPTIONS): PlannedLot[] {
   if (opts.planPct === undefined) return planLotsByWindow(input, opts);
   const max = Math.max(1, Math.floor(opts.maxContainersPerLot));
+  const min = Math.min(max, Math.max(1, Math.floor(opts.minContainersPerLot ?? max)));
+  const target = Math.min(max, Math.max(min, Math.floor(opts.targetContainersPerLot ?? max)));
+  const hardMax = Math.max(max, Math.floor(opts.hardMaxContainersPerLot ?? max));
   const minPiece = Math.max(1, Math.floor(opts.minPiece ?? 1));
   const counts = planContainers(input, opts);
   const ordered = fillOrder(input, opts.sequence);
+  const total = ordered.reduce((s, x) => s + counts[x.i].containers, 0);
+  // how many lots: the total at the aimed size, then kept inside the normal sizes where possible
+  let k = Math.max(1, Math.round(total / target));
+  while (k > 1 && Math.floor(total / k) < min && Math.ceil(total / (k - 1)) <= max) k--;
+  while (Math.ceil(total / k) > max) k++;
   const lots: PlannedLot[] = [];
+  let placed = 0;
   let cur: PlannedLot | null = null;
+  let capOf = 0;
   const open = (w: { label: string; end: string | null }) => {
+    const lotsLeft = Math.max(1, k - lots.length);
+    // spread what is left evenly over the lots still to make
+    capOf = Math.min(hardMax, Math.max(1, Math.ceil((total - placed) / lotsLeft)));
     cur = { lotNo: lots.length + 1, period: w.label, targetShipDate: w.end, lines: [], quantityMt: 0, bags: 0, containers: 0 };
     lots.push(cur);
     return cur;
@@ -208,19 +243,18 @@ export function planLots(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLA
     let left = containers;
     while (left > 0) {
       let lot: PlannedLot = cur ?? open(w);
-      let room = max - lot.containers;
-      if (room <= 0) {
-        lot = open(w);
-        room = max;
-      }
-      const take = Math.min(room, left);
-      // splitting here would leave a tiny piece in this lot or the next: start the next lot with the whole rest —
-      // unless the piece just fills this lot up, or this lot already ships the same packing to the same port
+      if (lot.containers >= capOf) lot = open(w);
+      const room = capOf - lot.containers;
       const samePlace = lot.lines.some((x) => (x.packingTypeId ?? x.packingName) === (l.packingTypeId ?? l.packingName) && (x.portId ?? x.portName) === (l.portId ?? l.portName));
-      const fillsLot = take === room && left - take >= minPiece;
-      if (take < left && lot.containers > 0 && !samePlace && !fillsLot && (take < minPiece || left - take < minPiece)) {
-        lot = open(w);
-        continue;
+      let take = Math.min(room, left);
+      if (take < left) {
+        if (left - take < minPiece && lot.containers + left <= hardMax) take = left; // a tiny rest: this lot takes it all (exception)
+        else if (left - take < minPiece && take - (minPiece - (left - take)) >= 1 && lot.containers + take - (minPiece - (left - take)) >= min)
+          take -= minPiece - (left - take); // leave the next lot a proper piece
+        else if (take < minPiece && !samePlace && lot.containers >= min) {
+          lot = open(w); // a tiny piece here: close this lot, the line starts the next one
+          continue;
+        }
       }
       const qty = r3(take * load);
       const bags = l.packKg > 0 ? Math.round((qty * 1000) / l.packKg) : 0;
@@ -228,6 +262,7 @@ export function planLots(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLA
       lot.quantityMt = r3(lot.quantityMt + qty);
       lot.bags += bags;
       lot.containers += take;
+      placed += take;
       left -= take;
     }
   }
@@ -362,3 +397,80 @@ export const checklistFor = (market: string | null | undefined) => LOT_DOC_CHECK
 
 export const BL_STATUSES = ['PENDING', 'DRAFT', 'RECEIVED', 'RELEASED'] as const;
 export const LOT_DOC_STATUSES = ['RECEIVED', 'NOT_NEEDED'] as const;
+
+// ------------------------------------------------------------------ LC conditions the plan must meet
+
+export interface LcRules {
+  /** Containers allowed in one lot / shipment, when the LC limits it. */
+  maxContainersPerLot: number | null;
+  /** Most MT in one shipment (one bill of lading). */
+  maxMtPerShipment: number | null;
+  /** Least MT in one shipment. */
+  minMtPerShipment: number | null;
+  /** Most gross weight of one 20' container (MT). */
+  maxGrossPerContainerMt: number | null;
+  /** Each container carries one style of packing only. */
+  singlePackingPerContainer: boolean;
+  /** false = partial shipments not allowed (everything in one go). */
+  partialShipments: boolean | null;
+  /** The sentences the rules were read from, to show next to them. */
+  evidence: string[];
+}
+
+/** The planning conditions written in an LC (45A / 46A / 47A / 43P), read from its text. */
+export function lcRules(text: string | null | undefined, partial?: string | null): LcRules {
+  const t = (text ?? '').toUpperCase().replace(/\s+/g, ' ');
+  const ev: string[] = [];
+  const hit = (rx: RegExp) => {
+    const m = rx.exec(t);
+    if (m) ev.push(m[0].trim());
+    return m;
+  };
+  const n = (s: string | undefined) => (s ? Number(s.replace(/,/g, '')) : NaN);
+  const cont =
+    hit(/(?:MAXIMUM|MAX\.?|NOT MORE THAN|ONLY|UP ?TO)\s*(?:OF\s*)?(\d{1,3})\s*(?:X\s*)?(?:20\s*'?\s*(?:FT|FEET|FCL)?\s*)?CONTAINERS?\s*(?:PER|IN EACH|EACH|IN ONE|IN A)\s*(?:LOT|SHIPMENT|B\/?L|BILL)/) ??
+    hit(/(\d{1,3})\s*(?:X\s*)?(?:20\s*'?\s*(?:FT|FEET)?\s*)?CONTAINERS?\s*(?:ONLY\s*)?(?:PER|IN EACH|EACH)\s*(?:LOT|SHIPMENT|B\/?L|BILL)/);
+  const maxMt = hit(/MAXIMUM\s*(?:OF\s*)?([\d,]+(?:\.\d+)?)\s*M(?:ATRIC|ETRIC)?\.?\s*T(?:ONS?)?\.?\s*(?:IN|PER)\s*EACH\s*SHIPMENT/);
+  const minMt = hit(/(?:LESS THAN\s*(?:A\s*)?MINIMUM\s*(?:QUANTITY\s*)?OF|MINIMUM\s*(?:QUANTITY\s*)?OF)\s*([\d,]+(?:\.\d+)?)\s*M(?:ETRIC|ATRIC)?\.?\s*T/);
+  const gross = hit(/GROSS WEIGHT OF (?:A |EACH )?20\s*'?\s*(?:FEET|FT|FOOT)?\s*CONTAINER\s*(?:NOT TO|SHOULD NOT|SHALL NOT|MUST NOT)?\s*EXCEED\s*([\d.]+)\s*M/);
+  const single = !!hit(/(?:EACH|EVERY) CONTAINER SHOULD CONTAIN ONLY (?:A )?SINGLE STYLE OF PACKING|ONLY SINGLE STYLE OF PACKING/);
+  const p = (partial ?? '').toUpperCase();
+  return {
+    maxContainersPerLot: cont && n(cont[1]) > 0 ? n(cont[1]) : null,
+    maxMtPerShipment: maxMt && n(maxMt[1]) > 0 ? n(maxMt[1]) : null,
+    minMtPerShipment: minMt && n(minMt[1]) > 0 ? n(minMt[1]) : null,
+    maxGrossPerContainerMt: gross && n(gross[1]) > 0 ? n(gross[1]) : null,
+    singlePackingPerContainer: single,
+    partialShipments: /NOT\s+ALLOWED|PROHIBITED/.test(p) ? false : /ALLOWED|PERMITTED/.test(p) ? true : null,
+    evidence: ev,
+  };
+}
+
+export interface LotCheck {
+  lotNo: number;
+  level: 'ok' | 'warn' | 'error';
+  message: string;
+}
+
+/**
+ * The planned lots against the LC: lot size (an exception above the LC's limit), bills of lading a lot needs when a
+ * shipment may carry only so many MT (one per destination at least), the least MT a shipment may carry, partial shipments.
+ */
+export function lotChecks(lots: PlannedLot[], rules: LcRules, sizes: { max: number; hardMax: number }): LotCheck[] {
+  const out: LotCheck[] = [];
+  if (rules.partialShipments === false && lots.length > 1) out.push({ lotNo: 0, level: 'error', message: `The LC does not allow partial shipments, but the plan has ${lots.length} lots` });
+  for (const lot of lots) {
+    if (lot.containers > sizes.hardMax) out.push({ lotNo: lot.lotNo, level: 'error', message: `${lot.containers} containers — more than ${sizes.hardMax}` });
+    else if (lot.containers > sizes.max) out.push({ lotNo: lot.lotNo, level: 'warn', message: `${lot.containers} containers — above the usual ${sizes.max} (exception)` });
+    const byPort = new Map<string, number>();
+    for (const l of lot.lines) byPort.set(l.portName ?? '—', r3((byPort.get(l.portName ?? '—') ?? 0) + l.quantityMt));
+    for (const [port, mt] of byPort) {
+      if (rules.maxMtPerShipment && mt > rules.maxMtPerShipment) {
+        const bls = Math.ceil(mt / rules.maxMtPerShipment);
+        out.push({ lotNo: lot.lotNo, level: 'warn', message: `${port}: ${mt} MT — needs ${bls} bills of lading (LC: at most ${rules.maxMtPerShipment} MT a shipment)` });
+      }
+      if (rules.minMtPerShipment && mt < rules.minMtPerShipment) out.push({ lotNo: lot.lotNo, level: 'error', message: `${port}: only ${mt} MT — the LC needs at least ${rules.minMtPerShipment} MT a shipment` });
+    }
+  }
+  return out;
+}

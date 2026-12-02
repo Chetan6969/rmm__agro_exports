@@ -23,13 +23,16 @@ import {
   PACKAGING_COMPONENTS,
   ALL_PACKAGING_COMPONENTS,
   planLots,
+  lcRules,
+  lotSizes,
   PURCHASE_CATEGORY_KEYS,
   round,
   type PackagingComponent,
   type PlanLineInput,
+  type PlannedLot,
 } from '@rmm/shared';
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql, ilike } from 'drizzle-orm';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import PDFDocument from 'pdfkit';
 import { z } from 'zod';
 import { audit } from '../../core/audit.js';
@@ -140,10 +143,24 @@ const optsSchema = z.object({
   planPct: z.number().min(50).max(150).optional(),
   minPiece: z.number().int().min(1).max(20).optional(),
   overrides: z.record(z.string(), z.number().int().min(0).max(500)).optional(),
-  sequence: z.enum(['port', 'order', 'dispatch']).optional(),
+  sequence: z.enum(['size', 'port', 'order', 'dispatch']).optional(),
   tolerancePct: z.number().min(0).max(20).optional(),
   fitLots: z.boolean().optional(),
+  minContainersPerLot: z.number().int().min(1).max(200).optional(),
+  targetContainersPerLot: z.number().int().min(1).max(200).optional(),
+  hardMaxContainersPerLot: z.number().int().min(1).max(200).optional(),
 });
+
+/** The LC's planning conditions of an order (read from its 45A / 46A / 47A text) and the lot sizes they give. */
+async function orderLc(tx: Tx, piId: string) {
+  const pi = docTables.proformaInvoices.header;
+  const [o] = (await tx
+    .select({ number: pi.lcNumber, goods: pi.lcGoodsDescription, docs: pi.lcDocumentsRequired, cond: pi.lcConditions, partial: pi.lcPartialShipments, latest: pi.lcLatestShipmentDate, expiry: pi.lcExpiryDate, tolerance: pi.lcTolerancePct })
+    .from(pi)
+    .where(eq(pi.id, piId))) as Row[];
+  const rules = lcRules([o?.goods, o?.docs, o?.cond].filter(Boolean).join('\n'), str(o?.partial));
+  return { number: (o?.number as string) ?? null, latestShipmentDate: (o?.latest as string) ?? null, expiryDate: (o?.expiry as string) ?? null, tolerancePct: o?.tolerance != null ? Number(o.tolerance) : null, rules, sizes: lotSizes(rules.maxContainersPerLot) };
+}
 
 // ------------------------------------------------------------------ tracker / checklist helpers
 
@@ -250,6 +267,92 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
   return { name: `PO_${po.number.replace(/[^A-Za-z0-9-]+/g, '_')}.pdf`, body: await done };
 }
 
+// ------------------------------------------------------------------ plan as Excel
+
+/** Lots given line by line (from an adjusted Excel): order line → containers. */
+const lotsSpec = z.array(z.object({ lines: z.array(z.object({ lineId: z.string().min(1), containers: z.number().int().min(1).max(200) })).min(1) })).min(1).max(200);
+
+/** Planned lots from lots given line by line: quantity = containers × the line's container load. */
+export function explicitLots(input: PlanLineInput[], spec: { lines: { lineId: string; containers: number }[] }[], opts: { defaultContainerLoadMt?: number }): PlannedLot[] {
+  return spec.map((s, n) => {
+    const lot: PlannedLot = { lotNo: n + 1, period: 'No date', targetShipDate: null, lines: [], quantityMt: 0, bags: 0, containers: 0 };
+    for (const x of s.lines) {
+      const l = input.find((i) => i.lineId === x.lineId);
+      if (!l) throw badRequest('A lot refers to a line that is not on this order', 'Download the plan again and adjust that file.');
+      const load = l.containerLoadMt > 0 ? l.containerLoadMt : (opts.defaultContainerLoadMt ?? 23);
+      const qty = Math.round(x.containers * load * 1000) / 1000;
+      const bags = l.packKg > 0 ? Math.round((qty * 1000) / l.packKg) : 0;
+      lot.lines.push({ ...l, quantityMt: qty, bags, containers: x.containers });
+      lot.quantityMt = Math.round((lot.quantityMt + qty) * 1000) / 1000;
+      lot.bags += bags;
+      lot.containers += x.containers;
+    }
+    return lot;
+  });
+}
+
+const PORT_CODES: Record<string, string> = { DAMMAM: 'DMM', RIYADH: 'RIY', JEDDAH: 'JED' };
+const portCode = (p: unknown) => {
+  const n = str(p).replace(/\b(F\d{3}|DC|PORT)\b/gi, '').replace(/[^A-Za-z ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+  return PORT_CODES[n] ?? n.slice(0, 3);
+};
+const kgLabel = (name: unknown) => {
+  const m = /(\d{1,3}(?:\.\d+)?)\s*kgs?\b/i.exec(str(name).replace(/^\s*\d+\s*[x×*]\s*/i, ''));
+  return m ? `${Number(m[1])} KG` : str(name).toUpperCase();
+};
+const samePort = (a: unknown, b: unknown) => portCode(a) === portCode(b) || (str(b).length > 2 && str(a).toUpperCase().startsWith(str(b).toUpperCase()));
+const sameKg = (name: unknown, cell: unknown) => kgLabel(name).replace(/\s/g, '') === kgLabel(cell).replace(/\s/g, '');
+
+interface XlsxLot {
+  lotNo: number;
+  lines: { portName: string | null; quantityMt: number | string; packingName: string | null; bags: number; containers: number }[];
+}
+
+/** The plan in the Planning sheet layout, with "as per plan / as per order" per packing × port. */
+async function planXlsx(tx: Tx, piId: string, lots: XlsxLot[]) {
+  const order = await orderHeader(tx, piId);
+  const pi = docTables.proformaInvoices.header;
+  const [h] = (await tx.select({ brand: pi.brand, blend: pi.blend, crop: pi.specCropYear }).from(pi).where(eq(pi.id, piId))) as Row[];
+  const input = await planInput(tx, piId);
+  const rows: (string | number | null)[][] = [];
+  rows.push([`PO- ${str(order.buyerPoRef) || str(order.number)}- ${Math.round(Number(order.totalMt ?? 0))} MT ( ${str(h?.brand) || 'Walimah'} )`]);
+  if (h?.blend) rows.push([str(h.blend)]);
+  if (h?.crop) rows.push([`Crop Year ${str(h.crop)}`]);
+  rows.push(['Lot', 'Port', 'MT', 'KG', 'No. of bags', 'Containers']);
+  let mt = 0;
+  let cont = 0;
+  for (const lot of lots) {
+    lot.lines.forEach((l, i) => {
+      rows.push([i === 0 ? `Lot - ${lot.lotNo}` : null, portCode(l.portName), Number(l.quantityMt), kgLabel(l.packingName), Number(l.bags), Number(l.containers)]);
+      mt += Number(l.quantityMt);
+      cont += Number(l.containers);
+    });
+  }
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  rows.push([null, null, r3(mt), null, null, cont]);
+  const packs = [...new Set(input.map((l) => kgLabel(l.packingName)))];
+  const ports = [...new Set(input.map((l) => portCode(l.portName)))];
+  rows.push([], ['AS PER PLAN', ...ports, 'TOTAL', null, 'AS PER ORDER', ...ports, 'TOTAL']);
+  for (const p of packs) {
+    const plan = ports.map((pt) => lots.flatMap((l) => l.lines).filter((l) => kgLabel(l.packingName) === p && portCode(l.portName) === pt).reduce((s, l) => s + Number(l.quantityMt), 0));
+    const ord = ports.map((pt) => input.filter((l) => kgLabel(l.packingName) === p && portCode(l.portName) === pt).reduce((s, l) => s + l.quantityMt, 0));
+    rows.push([p, ...plan.map(r3), r3(plan.reduce((s, x) => s + x, 0)), null, p, ...ord.map(r3), r3(ord.reduce((s, x) => s + x, 0))]);
+  }
+  const XLSX = await import('xlsx');
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 11 }, { wch: 8 }, { wch: 12 }, { wch: 11 }, { wch: 8 }, { wch: 14 }, { wch: 8 }, { wch: 8 }, { wch: 10 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Planning');
+  return { name: `Planning ${str(order.buyerPoRef) || str(order.number)}.xlsx`.replace(/[^A-Za-z0-9 .-]+/g, '_'), body: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer };
+}
+
+function sendXlsx(reply: FastifyReply, out: { name: string; body: Buffer }) {
+  return reply
+    .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    .header('content-disposition', `attachment; filename="${out.name}"`)
+    .send(out.body);
+}
+
 // ------------------------------------------------------------------ routes
 
 export async function planningRoutes(app: FastifyInstance) {
@@ -270,8 +373,9 @@ export async function planningRoutes(app: FastifyInstance) {
       // the packings of this order as the packing master has them (the plan screen edits bags per container there)
       const pk = masterTables.packingTypes;
       const ln = docTables.proformaInvoices.lines!;
+      const lc = await orderLc(tx, req.params.piId);
       const packings = (await tx
-        .selectDistinct({ id: pk.id, name: pk.name, netWeightKg: pk.netWeightKg, bagsPerContainer: pk.bagsPerContainer, containerCapacityMt: pk.containerCapacityMt, version: pk.version })
+        .selectDistinct({ id: pk.id, name: pk.name, netWeightKg: pk.netWeightKg, bagsPerContainer: pk.bagsPerContainer, containerCapacityMt: pk.containerCapacityMt, tareWeightKg: pk.tareWeightKg, version: pk.version })
         .from(ln)
         .innerJoin(pk, eq(pk.id, ln.packingTypeId))
         .where(eq(ln.documentId, req.params.piId))) as Row[];
@@ -280,7 +384,9 @@ export async function planningRoutes(app: FastifyInstance) {
         input,
         packings,
         // target % of the PO and the LC tolerance the plan may move within
-        options: { ...DEFAULT_PLAN_OPTIONS, planPct: Number(order.planPct ?? DEFAULT_PLAN_OPTIONS.planPct) || DEFAULT_PLAN_OPTIONS.planPct, tolerancePct: order.lcTolerancePct != null ? Number(order.lcTolerancePct) : DEFAULT_PLAN_OPTIONS.tolerancePct },
+        lc,
+        // the most to ship (% of the PO), the LC tolerance, and lot sizes from the LC (or the usual 22–24, 25 at most)
+        options: { ...DEFAULT_PLAN_OPTIONS, planPct: Number(order.planPct ?? DEFAULT_PLAN_OPTIONS.planPct) || DEFAULT_PLAN_OPTIONS.planPct, tolerancePct: lc.tolerancePct ?? DEFAULT_PLAN_OPTIONS.tolerancePct, minContainersPerLot: lc.sizes.min, targetContainersPerLot: lc.sizes.target, maxContainersPerLot: lc.sizes.max, hardMaxContainersPerLot: lc.sizes.hardMax },
         suggestedMarket: str(order.region).toLowerCase().includes('europe') ? 'EU' : 'GULF',
         lots,
         supplierHints: await supplierHints(tx, req.params.piId),
@@ -308,13 +414,14 @@ export async function planningRoutes(app: FastifyInstance) {
     const ctx = requireCtx(req);
     requirePerm(ctx, 'sales.shipments', 'create');
     const companyId = requireCompany(ctx);
-    const body = optsSchema.extend({ market: z.enum(['GULF', 'EU']), replace: z.boolean().default(false) }).parse(req.body ?? {});
+    const body = optsSchema.extend({ market: z.enum(['GULF', 'EU']), replace: z.boolean().default(false), lots: lotsSpec.optional() }).parse(req.body ?? {});
     return inTenantTx(ctx, async (tx) => {
       const order = await orderHeader(tx, req.params.piId);
       if (order.status === 'CANCELLED') throw badRequest('This order is cancelled');
       const input = await planInput(tx, req.params.piId);
       if (!input.some((l) => l.quantityMt > 0)) throw badRequest('The order has no quantities to plan', 'Add the order lines (quantity, packing, port, dispatch date) first.');
-      const lots = planLots(input, body);
+      // lots as worked out, or as given line by line (a plan adjusted in Excel)
+      const lots = body.lots ? explicitLots(input, body.lots, body) : planLots(input, body);
       if (body.planPct !== undefined) {
         const pi = docTables.proformaInvoices.header;
         await tx.update(pi).set({ planPct: String(body.planPct), updatedAt: new Date(), updatedBy: ctx.userId }).where(eq(pi.id, req.params.piId));
@@ -508,7 +615,7 @@ export async function planningRoutes(app: FastifyInstance) {
     });
   });
 
-  app.get<{ Params: { id: string } }>('/vendor-pos/:id/pdf', async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { download?: string } }>('/vendor-pos/:id/pdf', async (req, reply) => {
     const ctx = requireCtx(req);
     requirePerm(ctx, 'sales.vendorPos', 'print');
     requireCompany(ctx);
@@ -517,7 +624,8 @@ export async function planningRoutes(app: FastifyInstance) {
       await tx.update(vendorPos).set({ printed: true }).where(eq(vendorPos.id, req.params.id));
       return r;
     });
-    return reply.header('content-type', 'application/pdf').header('content-disposition', `inline; filename="${out.name}"`).send(out.body);
+    // ?download=1 saves the file instead of opening it
+    return reply.header('content-type', 'application/pdf').header('content-disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${out.name}"`).send(out.body);
   });
 
   /** The saved lot plan as the export head's "Planning" sheet (Lot · Port · MT · KG · No. of bags · Containers). */
@@ -525,60 +633,72 @@ export async function planningRoutes(app: FastifyInstance) {
     const ctx = requireCtx(req);
     requirePerm(ctx, 'sales.shipments', 'view');
     requireCompany(ctx);
+    const out = await inTenantTx(ctx, async (tx) => planXlsx(tx, req.params.piId, (await lotsWithLines(tx, req.params.piId)) as unknown as XlsxLot[]));
+    return sendXlsx(reply, out);
+  });
+
+  /** The plan on screen (not saved yet) as Excel, to adjust it there and upload it back. */
+  app.post<{ Params: { piId: string } }>('/planning/:piId/excel', async (req, reply) => {
+    const ctx = requireCtx(req);
+    requirePerm(ctx, 'sales.shipments', 'view');
+    requireCompany(ctx);
+    const body = optsSchema.extend({ lots: lotsSpec.optional() }).parse(req.body ?? {});
     const out = await inTenantTx(ctx, async (tx) => {
-      const order = await orderHeader(tx, req.params.piId);
-      const pi = docTables.proformaInvoices.header;
-      const [h] = (await tx.select({ brand: pi.brand, blend: pi.blend, crop: pi.specCropYear }).from(pi).where(eq(pi.id, req.params.piId))) as Row[];
-      const lots = await lotsWithLines(tx, req.params.piId);
       const input = await planInput(tx, req.params.piId);
-      return { order, h, lots, input };
+      return planXlsx(tx, req.params.piId, (body.lots ? explicitLots(input, body.lots, body) : planLots(input, body)) as unknown as XlsxLot[]);
     });
-    const { order, h, lots, input } = out;
-    const kg = (name: string) => {
-      const m = /(\d{1,3}(?:\.\d+)?)\s*kgs?\b/i.exec(name.replace(/^\s*\d+\s*[x×*]\s*/i, ''));
-      return m ? `${Number(m[1])} KG` : name;
-    };
-    const CODES: Record<string, string> = { DAMMAM: 'DMM', RIYADH: 'RIY', JEDDAH: 'JED' };
-    const port = (p: unknown) => {
-      const n = str(p).replace(/\b(F\d{3}|DC|PORT)\b/gi, '').replace(/[^A-Za-z ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
-      return CODES[n] ?? n.slice(0, 3);
-    };
-    const rows: (string | number | null)[][] = [];
-    rows.push([`PO- ${str(order.buyerPoRef) || str(order.number)}- ${Math.round(Number(order.totalMt ?? 0))} MT ( ${str(h?.brand) || 'Walimah'} )`]);
-    if (h?.blend) rows.push([str(h.blend)]);
-    if (h?.crop) rows.push([`Crop Year ${str(h.crop)}`]);
-    rows.push(['Lot', 'Port', 'MT', 'KG', 'No. of bags', 'Containers']);
-    let mt = 0;
-    let cont = 0;
-    for (const lot of lots) {
-      lot.lines.forEach((l, i) => {
-        rows.push([i === 0 ? `Lot - ${lot.lotNo as number}` : null, port(l.portName), Number(l.quantityMt), kg(str(l.packingName)), Number(l.bags), Number(l.containers)]);
-        mt += Number(l.quantityMt);
-        cont += Number(l.containers);
-      });
-    }
-    rows.push([null, null, Math.round(mt * 1000) / 1000, null, null, cont]);
-    // as per plan / as per order, packing × port
-    const packs = [...new Set(input.map((l) => kg(str(l.packingName))))];
-    const ports = [...new Set(input.map((l) => port(l.portName)))];
-    rows.push([], ['AS PER PLAN', ...ports, 'TOTAL', null, 'AS PER ORDER', ...ports, 'TOTAL']);
-    for (const p of packs) {
-      const plan = ports.map((pt) => lots.flatMap((l) => l.lines).filter((l) => kg(str(l.packingName)) === p && port(l.portName) === pt).reduce((s, l) => s + Number(l.quantityMt), 0));
-      const ord = ports.map((pt) => input.filter((l) => kg(str(l.packingName)) === p && port(l.portName) === pt).reduce((s, l) => s + l.quantityMt, 0));
-      const r3 = (n: number) => Math.round(n * 1000) / 1000;
-      rows.push([p, ...plan.map(r3), r3(plan.reduce((s, x) => s + x, 0)), null, p, ...ord.map(r3), r3(ord.reduce((s, x) => s + x, 0))]);
-    }
+    return sendXlsx(reply, out);
+  });
+
+  /**
+   * Read a planning sheet adjusted in Excel (the layout the ERP exports: Lot · Port · MT · KG · No. of bags ·
+   * Containers) back into lots of this order's lines. Nothing is saved — the plan screen shows it to check first.
+   */
+  app.post<{ Params: { piId: string } }>('/planning/:piId/excel/read', async (req) => {
+    const ctx = requireCtx(req);
+    requirePerm(ctx, 'sales.shipments', 'view');
+    requireCompany(ctx);
+    const part = await req.file();
+    if (!part) throw badRequest('Choose the Excel file of the plan');
+    const buf = await part.toBuffer();
     const XLSX = await import('xlsx');
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 11 }, { wch: 8 }, { wch: 12 }, { wch: 11 }, { wch: 8 }, { wch: 14 }, { wch: 8 }, { wch: 8 }, { wch: 10 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Planning');
-    const body = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
-    const name = `Planning ${str(order.buyerPoRef) || str(order.number)}.xlsx`.replace(/[^A-Za-z0-9 .-]+/g, '_');
-    return reply
-      .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-      .header('content-disposition', `attachment; filename="${name}"`)
-      .send(body);
+    const wb = XLSX.read(buf);
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, blankrows: false }) as unknown[][];
+    return inTenantTx(ctx, async (tx) => {
+      const input = await planInput(tx, req.params.piId);
+      const head = rows.findIndex((r) => /^lot$/i.test(str(r[0]).trim()) && /port/i.test(str(r[1])));
+      if (head < 0) throw badRequest('This is not a planning sheet', 'Download the plan as Excel from this screen, change the containers there and upload that file.');
+      const lots: { lines: { lineId: string; containers: number }[] }[] = [];
+      const problems: string[] = [];
+      // what each order line can still take, so two PO lines of the same packing and port share the rows
+      const left = new Map(input.map((l) => [l.lineId ?? '', Math.max(1, Math.ceil((l.quantityMt * 1.05) / (l.containerLoadMt || 23)))]));
+      for (const r of rows.slice(head + 1)) {
+        const lotCell = str(r[0]).trim();
+        const portCell = str(r[1]).trim();
+        const kgCell = str(r[3]).trim();
+        const cont = Math.round(Number(r[5] ?? 0));
+        if (/^as per/i.test(lotCell)) break;
+        if (!portCell && !kgCell) continue;
+        if (/^lot/i.test(lotCell) || !lots.length) lots.push({ lines: [] });
+        if (!(cont > 0)) continue;
+        const matches = input.filter((l) => samePort(l.portName, portCell) && sameKg(l.packingName, kgCell));
+        if (!matches.length) {
+          problems.push(`${lotCell || `Lot ${lots.length}`}: no PO line for ${portCell} ${kgCell}`);
+          continue;
+        }
+        let need = cont;
+        for (const [n, l] of matches.entries()) {
+          const room = n === matches.length - 1 ? need : Math.min(need, left.get(l.lineId ?? '') ?? need);
+          if (room <= 0) continue;
+          lots[lots.length - 1].lines.push({ lineId: l.lineId ?? '', containers: room });
+          left.set(l.lineId ?? '', (left.get(l.lineId ?? '') ?? 0) - room);
+          need -= room;
+          if (!need) break;
+        }
+      }
+      return { lots: lots.filter((l) => l.lines.length), problems };
+    });
   });
 
   // ---------------------------------------------------------------- tracker
