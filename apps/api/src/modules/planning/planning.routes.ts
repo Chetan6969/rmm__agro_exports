@@ -21,6 +21,7 @@ import {
   mul,
   packagingNeeds,
   PACKAGING_COMPONENTS,
+  ALL_PACKAGING_COMPONENTS,
   planLots,
   PURCHASE_CATEGORY_KEYS,
   round,
@@ -52,7 +53,7 @@ async function orderHeader(tx: Tx, piId: string) {
   const cu = masterTables.customers;
   const co = masterTables.countries;
   const [o] = (await tx
-    .select({ id: pi.id, number: pi.documentNumber, date: pi.documentDate, status: pi.status, orderSource: pi.orderSource, buyerPoRef: pi.buyerPoRef, lcNumber: pi.lcNumber, totalMt: pi.totalQuantityMt, buyer: orderBuyer(), country: sql<string | null>`coalesce(${co.name}, ${pi.destinationCountryIdText})`, region: co.region, planPct: pi.planPct })
+    .select({ id: pi.id, number: pi.documentNumber, date: pi.documentDate, status: pi.status, orderSource: pi.orderSource, buyerPoRef: pi.buyerPoRef, lcNumber: pi.lcNumber, totalMt: pi.totalQuantityMt, buyer: orderBuyer(), country: sql<string | null>`coalesce(${co.name}, ${pi.destinationCountryIdText})`, region: co.region, planPct: pi.planPct, ourPiRef: pi.ourPiRef })
     .from(pi)
     .leftJoin(cu, eq(cu.id, pi.buyerId))
     .leftJoin(co, eq(co.id, pi.destinationCountryId))
@@ -206,7 +207,8 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
     ['PO no.', po.number],
     ['Date', po.poDate],
     ['Delivery by', po.deliveryBy ?? '—'],
-    ['Against order', order ? `${str(order.number)}${order.buyerPoRef ? ` (buyer PO ${str(order.buyerPoRef)})` : ''}` : '—'],
+    // a buyer PO is known by its PO no. and the PI it quotes; our own PI by its number
+    ['Against order', order ? (order.orderSource !== 'Our PI' && order.buyerPoRef ? [`Buyer PO ${str(order.buyerPoRef)}`, str(order.ourPiRef)].filter(Boolean).join(' / ') : `${str(order.number)}${order.buyerPoRef ? ` (buyer PO ${str(order.buyerPoRef)})` : ''}`) : '—'],
   ];
   kv.forEach(([k, v], i) => {
     pdf.font('Helvetica-Bold').text(k, 330, y0 + i * 14, { width: 80 });
@@ -218,8 +220,8 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
     { h: 'Description', w: 263, a: 'left' as const },
     { h: 'Quantity', w: 70, a: 'right' as const },
     { h: 'Unit', w: 40, a: 'left' as const },
-    { h: 'Rate (₹)', w: 55, a: 'right' as const },
-    { h: 'Amount (₹)', w: 65, a: 'right' as const },
+    { h: 'Rate (Rs.)', w: 55, a: 'right' as const },
+    { h: 'Amount (Rs.)', w: 65, a: 'right' as const },
   ];
   const row = (cells: string[], bold = false) => {
     let x = L;
@@ -343,17 +345,25 @@ export async function planningRoutes(app: FastifyInstance) {
     const ctx = requireCtx(req);
     requirePerm(ctx, 'sales.vendorPos', 'create');
     const companyId = requireCompany(ctx);
-    const body = z.object({ freePct: z.number().min(0).max(50).default(2), components: z.array(z.enum(PACKAGING_COMPONENTS.map((c) => c.key) as [PackagingComponent, ...PackagingComponent[]])).min(1).default(['outer', 'inner', 'tag', 'strip', 'seal']) }).parse(req.body ?? {});
+    const body = z
+      .object({
+        freePct: z.number().min(0).max(50).default(2),
+        components: z.array(z.enum(PACKAGING_COMPONENTS.map((c) => c.key) as [PackagingComponent, ...PackagingComponent[]])).min(1).default(ALL_PACKAGING_COMPONENTS),
+        /** 'po' = PO quantity × plan % (how the export head orders packaging); 'plan' = the bags in the planned lots. */
+        basis: z.enum(['po', 'plan']).default('po'),
+      })
+      .parse(req.body ?? {});
     return inTenantTx(ctx, async (tx) => {
-      await orderHeader(tx, req.params.piId);
+      const order = await orderHeader(tx, req.params.piId);
       const lots = await lotsWithLines(tx, req.params.piId);
       const lines = lots.filter((l) => l.status !== 'CANCELLED').flatMap((l) => l.lines);
       if (!lines.length) throw badRequest('Plan the lots first', 'Packaging is worked out from the bags in the planned lots.');
-      const needs = packagingNeeds(
-        lines.map((l) => ({ packingTypeId: (l.packingTypeId as string) ?? null, packingName: (l.packingName as string) ?? str(l.label), bags: Number(l.bags), innerPacks: Number(l.innerPacks) })),
-        body.freePct,
-        body.components,
-      );
+      const pct = (Number(order.planPct ?? 98) || 98) / 100;
+      const basisLines =
+        body.basis === 'po'
+          ? (await planInput(tx, req.params.piId)).map((l) => ({ packingTypeId: l.packingTypeId, packingName: l.packingName, bags: l.packKg > 0 ? (l.quantityMt * pct * 1000) / l.packKg : 0, innerPacks: l.innerPacks, packKg: l.packKg }))
+          : lines.map((l) => ({ packingTypeId: (l.packingTypeId as string) ?? null, packingName: (l.packingName as string) ?? str(l.label), bags: Number(l.bags), innerPacks: Number(l.innerPacks), packKg: Number(l.packKg ?? 0) }));
+      const needs = packagingNeeds(basisLines, body.freePct, body.components).map((n) => ({ ...n, bags: Math.round(n.bags) }));
       const old = await tx.select().from(packagingItems).where(eq(packagingItems.proformaInvoiceId, req.params.piId));
       const keyOf = (x: { component: string; packingName: string }) => `${x.component}|${x.packingName}`;
       const ordered = new Map<string, number>();
@@ -416,7 +426,7 @@ export async function planningRoutes(app: FastifyInstance) {
         const number = await allocateNumber(tx, ctx, 'purchase_order', today);
         const [po] = await tx
           .insert(vendorPos)
-          .values({ companyId, number, poDate: today, supplierId, proformaInvoiceId: req.params.piId, status: 'DRAFT', deliveryBy: body.deliveryBy ?? null, lines, totalAmount: add(lines.map((l) => l.amount), 2), notes: `For order ${str(order.number)}${order.buyerPoRef ? ` / buyer PO ${str(order.buyerPoRef)}` : ''}.`, createdBy: ctx.userId, updatedBy: ctx.userId })
+          .values({ companyId, number, poDate: today, supplierId, proformaInvoiceId: req.params.piId, status: 'DRAFT', deliveryBy: body.deliveryBy ?? null, lines, totalAmount: add(lines.map((l) => l.amount), 2), notes: order.orderSource !== 'Our PI' && order.buyerPoRef ? `For buyer PO ${str(order.buyerPoRef)}${order.ourPiRef ? ` (${str(order.ourPiRef)})` : ''}.` : `For order ${str(order.number)}${order.buyerPoRef ? ` / buyer PO ${str(order.buyerPoRef)}` : ''}.`, createdBy: ctx.userId, updatedBy: ctx.userId })
           .returning({ id: vendorPos.id });
         await tx.update(packagingItems).set({ status: 'ORDERED', vendorPoId: po.id, updatedAt: new Date() }).where(inArray(packagingItems.id, list.map((i) => i.id)));
         await audit(tx, ctx, { entity: 'vendorPos', recordId: po.id, action: 'create', meta: { number, supplierId, lines: lines.length } });

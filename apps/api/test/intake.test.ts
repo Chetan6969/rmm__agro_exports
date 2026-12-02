@@ -190,10 +190,16 @@ describe('reading documents (pure rules)', () => {
       ['Jan 2027 · P2', 1],
     ]);
     expect(lots[1]).toMatchObject({ quantityMt: 552.96, bags: 13824, targetShipDate: '2026-12-15' });
-    const needs = packagingNeeds([{ packingTypeId: 'p10', packingName: '4 x 10 kg', bags: 1000, innerPacks: 4 }], 2);
-    expect(needs.find((n) => n.component === 'outer')?.quantity).toBe(1020);
-    expect(needs.find((n) => n.component === 'inner')?.quantity).toBe(4080);
-    expect(needs.find((n) => n.component === 'seal')?.quantity).toBe(1020);
+    // 1000 master bags of 4 × 10 kg: 4000 small jute bags, tags and seals, 1000 master bags and master tags, +2%
+    const needs = packagingNeeds([{ packingTypeId: 'p10', packingName: '4 x 10 kg', bags: 1000, innerPacks: 4, packKg: 40 }], 2);
+    expect(needs.find((n) => n.component === 'outer')).toMatchObject({ quantity: 4080, label: '10 KG jute bag' });
+    expect(needs.find((n) => n.component === 'seal')?.quantity).toBe(4080);
+    expect(needs.find((n) => n.component === 'master')).toMatchObject({ quantity: 1020, label: '4X10 KG master PP bag' });
+    expect(needs.find((n) => n.component === 'masterTag')?.quantity).toBe(1020);
+    expect(needs.find((n) => n.component === 'inner')).toBeUndefined();
+    // a plain 40 kg bag: jute bag, inner, tag, strip — no seal
+    const plain = packagingNeeds([{ packingTypeId: 'p40', packingName: '40 kg', bags: 22050, innerPacks: 1, packKg: 40 }], 2);
+    expect(plain.map((n) => [n.component, n.quantity])).toEqual([['outer', 22491], ['inner', 22491], ['tag', 22491], ['strip', 22491]]);
   });
 
   it('reads Excel files on the server (no OCR needed)', async () => {
@@ -320,7 +326,7 @@ describe('document inbox → order → plan → packaging → tracker', () => {
     // planning again needs the replace tick
     expect((await root.post(`/planning/${ids.order}/apply`, { market: 'GULF' })).status).toBe(409);
 
-    const items = await root.ok('POST', `/planning/${ids.order}/packaging`, { freePct: 2 });
+    const items = await root.ok('POST', `/planning/${ids.order}/packaging`, { freePct: 2, basis: 'plan' });
     const outer = items.find((i: { component: string }) => i.component === 'outer');
     expect(outer).toMatchObject({ bags: 1728, quantity: 1763 });
     for (const it of items) await root.ok('PUT', `/packaging-items/${it.id}`, { supplierId: ids.supplier, rate: it.component === 'outer' ? '42.5' : '1.2' });
@@ -333,7 +339,7 @@ describe('document inbox → order → plan → packaging → tracker', () => {
     expect(pdf.statusCode).toBe(200);
     expect(pdf.headers['content-type']).toBe('application/pdf');
     // everything is ordered now, so a recalculation adds nothing new to buy
-    const again = await root.ok('POST', `/planning/${ids.order}/packaging`, { freePct: 2 });
+    const again = await root.ok('POST', `/planning/${ids.order}/packaging`, { freePct: 2, basis: 'plan' });
     expect(again.every((i: { status: string }) => i.status === 'ORDERED')).toBe(true);
   });
 
@@ -372,10 +378,11 @@ describe('document inbox → order → plan → packaging → tracker', () => {
     const order = r.result.slice(6);
     const planned = await root.ok('POST', `/planning/${order}/apply`, { market: 'GULF' });
     expect(planned.lots.map((l: { period: string }) => l.period)).toEqual(['Jan 2027 · P1', 'Jan 2027 · P2']);
-    const items = await root.ok('POST', `/planning/${order}/packaging`, {});
+    const items = await root.ok('POST', `/planning/${order}/packaging`, { basis: 'plan' });
     const of = (c: string) => items.find((i: { component: string }) => i.component === c);
-    expect(of('outer')).toMatchObject({ supplierId: ids.supplier, bags: 8050 });
-    expect(of('inner')).toMatchObject({ perBag: '4.000' });
+    // 4 × 10 KG: 4 small jute bags in every master bag, and the master bag itself
+    expect(of('outer')).toMatchObject({ supplierId: ids.supplier, bags: 8050, perBag: '4.000' });
+    expect(of('master')).toMatchObject({ bags: 8050, perBag: '1.000' });
     expect(of('seal')).toMatchObject({ supplierId: sealMaker });
     expect(of('tag').supplierId).toBeNull();
     const view = await root.ok('GET', `/planning/${order}`);

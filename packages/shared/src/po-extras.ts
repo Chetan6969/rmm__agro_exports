@@ -115,13 +115,14 @@ export interface SupplierHint {
 
 export function componentsFor(item: string): PackagingComponent[] {
   const s = item.toLowerCase();
-  if (/packaging\s+material|packing\s+material/.test(s)) return ['outer', 'inner', 'tag', 'strip', 'seal'];
+  if (/packaging\s+material|packing\s+material/.test(s)) return ['outer', 'inner', 'tag', 'strip', 'seal', 'master', 'masterTag'];
   const out: PackagingComponent[] = [];
   if (/inner|pouch/.test(s)) out.push('inner');
   if (/(?<!inner )\b(bags?|sacks?|jute|bopp|liners?)\b/.test(s)) out.push('outer');
   if (/\btags?\b|\blabels?\b/.test(s)) out.push('tag');
   if (/\bstrips?\b|\btapes?\b/.test(s)) out.push('strip');
   if (/\bseals?\b/.test(s)) out.push('seal');
+  if (/\bmaster\b|\bpp\s+bags?\b/.test(s)) out.push('master');
   return out;
 }
 

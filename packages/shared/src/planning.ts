@@ -175,42 +175,66 @@ function planLotsByWindow(input: PlanLineInput[], opts: PlanOptions): PlannedLot
 
 // ------------------------------------------------------------------ packaging
 
+/**
+ * What goes into one counted (outer) bag:
+ *  - a plain bag (40 / 30 / 25 / 20 KG): jute bag, inner bag, tag, strip — one each;
+ *  - small packs in a master bag (4 × 10, 8 × 5, 10 × 3, 20 × 2, 20 × 1 KG …): every small pack has its own
+ *    jute bag, tag and lock seal; the master PP bag has its own tag.
+ */
 export const PACKAGING_COMPONENTS = [
-  { key: 'outer', label: 'Outer bag', perBag: (_inner: number) => 1 },
-  { key: 'inner', label: 'Inner pack', perBag: (inner: number) => (inner > 1 ? inner : 0) },
-  { key: 'tag', label: 'Tag', perBag: () => 1 },
-  { key: 'strip', label: 'Strip', perBag: () => 1 },
-  { key: 'seal', label: 'Seal', perBag: () => 1 },
+  { key: 'outer', label: 'Jute bag', small: true, plain: true },
+  { key: 'inner', label: 'Inner bag', small: false, plain: true },
+  { key: 'tag', label: 'Tag', small: true, plain: true },
+  { key: 'strip', label: 'Strip', small: false, plain: true },
+  { key: 'seal', label: 'Lock seal', small: true, plain: false },
+  { key: 'master', label: 'Master PP bag', small: false, plain: false },
+  { key: 'masterTag', label: 'Master bag tag', small: false, plain: false },
 ] as const;
 export type PackagingComponent = (typeof PACKAGING_COMPONENTS)[number]['key'];
+export const ALL_PACKAGING_COMPONENTS = PACKAGING_COMPONENTS.map((c) => c.key) as PackagingComponent[];
 
 export interface PackagingNeed {
   component: PackagingComponent;
   label: string;
   packingTypeId: string | null;
   packingName: string;
+  /** Counted (outer) bags planned. */
   bags: number;
+  /** Pieces of this item per counted bag (4 small bags in a 4 × 10 KG master). */
   perBag: number;
   freePct: number;
-  /** Bags × per bag × (1 + free %), rounded up. */
+  /** Bags × per bag × (1 + free %), to the nearest piece. */
   quantity: number;
 }
 
-/** What to buy for the planned bags, per packing and component. Free % covers the spare bags shipped free. */
-export function packagingNeeds(lines: { packingTypeId: string | null; packingName: string | null; bags: number; innerPacks: number }[], freePct = 2, components: PackagingComponent[] = ['outer', 'inner', 'tag', 'strip', 'seal']): PackagingNeed[] {
-  const byPack = new Map<string, { packingTypeId: string | null; packingName: string; bags: number; innerPacks: number }>();
+const kgText = (n: number) => `${Math.round(n * 1000) / 1000} KG`;
+
+/**
+ * What to buy for the planned bags, per packing and item — the spare % (2%: shipped free with the cargo,
+ * as the LC asks) on top. Items for small packs are named by the pack ("10 KG jute bag", "4X10 KG master PP bag").
+ */
+export function packagingNeeds(
+  lines: { packingTypeId: string | null; packingName: string | null; bags: number; innerPacks: number; packKg?: number | null }[],
+  freePct = 2,
+  components: PackagingComponent[] = ALL_PACKAGING_COMPONENTS,
+): PackagingNeed[] {
+  const byPack = new Map<string, { packingTypeId: string | null; packingName: string; bags: number; innerPacks: number; packKg: number }>();
   for (const l of lines) {
     const key = l.packingTypeId ?? l.packingName ?? '?';
-    const cur = byPack.get(key) ?? { packingTypeId: l.packingTypeId, packingName: l.packingName ?? 'Packing', bags: 0, innerPacks: l.innerPacks };
+    const cur = byPack.get(key) ?? { packingTypeId: l.packingTypeId, packingName: l.packingName ?? 'Packing', bags: 0, innerPacks: Math.max(1, l.innerPacks || 1), packKg: Number(l.packKg ?? 0) };
     cur.bags += l.bags;
     byPack.set(key, cur);
   }
   const out: PackagingNeed[] = [];
   for (const p of byPack.values()) {
-    for (const c of PACKAGING_COMPONENTS.filter((x) => components.includes(x.key))) {
-      const perBag = c.perBag(p.innerPacks);
-      if (!perBag) continue;
-      out.push({ component: c.key, label: c.label, packingTypeId: p.packingTypeId, packingName: p.packingName, bags: p.bags, perBag, freePct, quantity: Math.ceil(p.bags * perBag * (1 + freePct / 100) - 1e-9) });
+    const inMaster = p.innerPacks > 1;
+    const unit = p.packKg > 0 ? p.packKg / p.innerPacks : 0;
+    const small = unit ? kgText(unit) : '';
+    const master = unit ? `${p.innerPacks}X${Math.round(unit * 1000) / 1000} KG` : `${p.innerPacks}X`;
+    for (const c of PACKAGING_COMPONENTS.filter((x) => components.includes(x.key) && (inMaster ? x.small || x.key === 'master' || x.key === 'masterTag' : x.plain))) {
+      const perBag = inMaster && c.small ? p.innerPacks : 1;
+      const label = c.key === 'seal' ? 'Lock seal' : c.key === 'master' ? `${master} master PP bag` : c.key === 'masterTag' ? `${master} master bag tag` : `${inMaster ? small : p.packKg ? kgText(p.packKg) : p.packingName} ${c.label.toLowerCase()}`.trim();
+      out.push({ component: c.key, label, packingTypeId: p.packingTypeId, packingName: p.packingName, bags: p.bags, perBag, freePct, quantity: Math.round(p.bags * perBag * (1 + freePct / 100) - 1e-9) });
     }
   }
   return out;
