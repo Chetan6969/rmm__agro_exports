@@ -15,6 +15,7 @@ import { OrderFilePage } from './pages/flow/OrderFilePage';
 import { BuyerPoListPage } from './pages/buyerpo/BuyerPoListPage';
 import { BuyerPoPage } from './pages/buyerpo/BuyerPoPage';
 import { BuyerPoReviewPage } from './pages/buyerpo/BuyerPoReviewPage';
+import { BuyerPoPlanPage } from './pages/buyerpo/BuyerPoPlanPage';
 import { OrderListPage } from './pages/flow/OrdersPage';
 import { TrackerPage } from './pages/flow/TrackerPage';
 import { VendorPosPage } from './pages/flow/VendorPosPage';
@@ -63,6 +64,7 @@ const router = createBrowserRouter([
       { path: '/buyer-pos', element: <BuyerPoListPage /> },
       { path: '/buyer-pos/review/:intakeId', element: <BuyerPoReviewPage /> },
       { path: '/buyer-pos/:id', element: <BuyerPoPage /> },
+      { path: '/buyer-pos/:id/plan', element: <BuyerPoPlanPage /> },
       { path: '/inbox', element: <InboxPage /> },
       { path: '/inbox/:id', element: <InboxReviewPage /> },
       { path: '/tracker', element: <TrackerPage /> },

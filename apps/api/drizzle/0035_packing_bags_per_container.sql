@@ -1,0 +1,1 @@
+ALTER TABLE "packing_types" ADD COLUMN "bags_per_container" integer;

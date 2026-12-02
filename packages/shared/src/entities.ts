@@ -345,6 +345,13 @@ export const ENTITY_LIST = [
         list: true,
         help: 'How many MT one 20ft container holds in this packing — used to auto-calculate the number of containers on the invoice',
       },
+      {
+        name: 'bagsPerContainer',
+        label: 'Bags per 20ft container',
+        type: 'integer',
+        list: true,
+        help: 'Outer bags one 20ft container takes, e.g. 580 × 40 KG, 572 × (4 × 10 KG), 550 × (8 × 5 KG). Planning uses bags × rice per bag as the container load.',
+      },
       { name: 'description', label: 'Description on documents', type: 'textarea', span: 3 },
       active,
     ],

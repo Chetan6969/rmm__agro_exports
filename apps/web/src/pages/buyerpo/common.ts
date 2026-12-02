@@ -80,3 +80,21 @@ export function orderGrid(lines: Row[]) {
   const colTotals = ports.map((p) => r3(list.reduce((s, r) => s + (r.cells.get(p) ?? 0), 0)));
   return { ports, rows: list, colTotals, total: r3(colTotals.reduce((s, x) => s + x, 0)) };
 }
+
+/** Save an order back with changed lines, the way the document form does (only the fields the document has). */
+export async function saveOrderLines(orderId: string, change: (lines: Row[]) => Row[]) {
+  const { getDoc, containerFieldsOf } = await import('@rmm/shared');
+  const def = getDoc('proformaInvoices')!;
+  const rec = await api.get<Row & { lines: Row[]; terms?: Row[]; containers?: Row[]; version: number }>(`/documents/proformaInvoices/${orderId}`);
+  const body: Row = {};
+  for (const f of def.header) body[f.name] = rec[f.name];
+  body.lines = change(rec.lines).map((l) => {
+    const x: Row = { sourceLineId: l.sourceLineId ?? null };
+    for (const f of def.lines) x[f.name] = l[f.name];
+    return x;
+  });
+  body.terms = (rec.terms ?? []).filter((t) => String(t.content ?? '').trim()).map((t) => ({ tcTemplateId: t.tcTemplateId ?? null, content: t.content }));
+  body.containers = (rec.containers ?? []).map((c) => Object.fromEntries(containerFieldsOf(def).map((f) => [f.name, c[f.name] === '' ? null : c[f.name]])));
+  body.version = rec.version;
+  return api.put(`/documents/proformaInvoices/${orderId}`, body);
+}

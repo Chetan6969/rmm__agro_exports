@@ -52,7 +52,7 @@ async function orderHeader(tx: Tx, piId: string) {
   const cu = masterTables.customers;
   const co = masterTables.countries;
   const [o] = (await tx
-    .select({ id: pi.id, number: pi.documentNumber, date: pi.documentDate, status: pi.status, orderSource: pi.orderSource, buyerPoRef: pi.buyerPoRef, lcNumber: pi.lcNumber, totalMt: pi.totalQuantityMt, buyer: orderBuyer(), country: sql<string | null>`coalesce(${co.name}, ${pi.destinationCountryIdText})`, region: co.region })
+    .select({ id: pi.id, number: pi.documentNumber, date: pi.documentDate, status: pi.status, orderSource: pi.orderSource, buyerPoRef: pi.buyerPoRef, lcNumber: pi.lcNumber, totalMt: pi.totalQuantityMt, buyer: orderBuyer(), country: sql<string | null>`coalesce(${co.name}, ${pi.destinationCountryIdText})`, region: co.region, planPct: pi.planPct })
     .from(pi)
     .leftJoin(cu, eq(cu.id, pi.buyerId))
     .leftJoin(co, eq(co.id, pi.destinationCountryId))
@@ -76,6 +76,7 @@ export async function planInput(tx: Tx, piId: string): Promise<PlanLineInput[]> 
       packingText: ln.packingText,
       typedPacking: ln.packingTypeIdText,
       netKg: pk.netWeightKg,
+      bagsPerContainer: pk.bagsPerContainer,
       load: sql<string>`coalesce(${ln.containerCapacityMt}, ${pk.containerCapacityMt})`,
       portId: ln.destinationPortId,
       portName: sql<string | null>`coalesce(${po.name}, ${ln.destinationPortIdText})`,
@@ -90,6 +91,8 @@ export async function planInput(tx: Tx, piId: string): Promise<PlanLineInput[]> 
     .orderBy(asc(ln.position))) as Row[];
   return rows.map((r) => {
     const name = str(r.packingName) || str(r.typedPacking) || str(r.packingText);
+    // a container's load: bags it takes × rice per bag (packing master), else the MT written on the line / master
+    const byBags = Number(r.bagsPerContainer ?? 0) * Number(r.netKg ?? 0);
     return {
       lineId: r.id as string,
       label: [str(r.brand) || str(r.product), name].filter(Boolean).join(' · ') || 'Goods',
@@ -98,7 +101,7 @@ export async function planInput(tx: Tx, piId: string): Promise<PlanLineInput[]> 
       // typed packing has no master record: take the weight written in it ("40 KG jute bag")
       packKg: Number(r.netKg ?? 0) || (r.typedPacking ? (kgPerBag(str(r.typedPacking)) ?? 0) : 0),
       innerPacks: innerPacks(name),
-      containerLoadMt: Number(r.load ?? 0) || 0,
+      containerLoadMt: byBags > 0 ? Math.round(byBags) / 1000 : Number(r.load ?? 0) || 0,
       portId: (r.portId as string) ?? null,
       portName: (r.portName as string) ?? null,
       quantityMt: Number(r.quantityMt ?? 0),
@@ -133,6 +136,10 @@ async function supplierHints(tx: Tx, piId: string) {
 const optsSchema = z.object({
   maxContainersPerLot: z.number().int().min(1).max(200).default(DEFAULT_PLAN_OPTIONS.maxContainersPerLot),
   defaultContainerLoadMt: z.number().min(1).max(40).default(DEFAULT_PLAN_OPTIONS.defaultContainerLoadMt),
+  planPct: z.number().min(50).max(150).optional(),
+  minPiece: z.number().int().min(1).max(20).optional(),
+  overrides: z.record(z.string(), z.number().int().min(0).max(500)).optional(),
+  sequence: z.enum(['order', 'dispatch']).optional(),
 });
 
 // ------------------------------------------------------------------ tracker / checklist helpers
@@ -256,10 +263,19 @@ export async function planningRoutes(app: FastifyInstance) {
       const supplierIds = [...new Set([...items.map((i) => i.supplierId), ...pos.map((p) => p.supplierId)].filter(Boolean) as string[])];
       const suppliers = supplierIds.length ? ((await tx.select({ id: su.id, name: su.name }).from(su).where(inArray(su.id, supplierIds))) as { id: string; name: string }[]) : [];
       const name = (id: string | null) => suppliers.find((s) => s.id === id)?.name ?? null;
+      // the packings of this order as the packing master has them (the plan screen edits bags per container there)
+      const pk = masterTables.packingTypes;
+      const ln = docTables.proformaInvoices.lines!;
+      const packings = (await tx
+        .selectDistinct({ id: pk.id, name: pk.name, netWeightKg: pk.netWeightKg, bagsPerContainer: pk.bagsPerContainer, containerCapacityMt: pk.containerCapacityMt, version: pk.version })
+        .from(ln)
+        .innerJoin(pk, eq(pk.id, ln.packingTypeId))
+        .where(eq(ln.documentId, req.params.piId))) as Row[];
       return {
         order,
         input,
-        options: DEFAULT_PLAN_OPTIONS,
+        packings,
+        options: { ...DEFAULT_PLAN_OPTIONS, planPct: Number(order.planPct ?? DEFAULT_PLAN_OPTIONS.planPct) || DEFAULT_PLAN_OPTIONS.planPct },
         suggestedMarket: str(order.region).toLowerCase().includes('europe') ? 'EU' : 'GULF',
         lots,
         supplierHints: await supplierHints(tx, req.params.piId),
@@ -294,7 +310,11 @@ export async function planningRoutes(app: FastifyInstance) {
       const input = await planInput(tx, req.params.piId);
       if (!input.some((l) => l.quantityMt > 0)) throw badRequest('The order has no quantities to plan', 'Add the order lines (quantity, packing, port, dispatch date) first.');
       const lots = planLots(input, body);
-      const existing = (await tx.select().from(shipments).where(and(eq(shipments.proformaInvoiceId, req.params.piId), isNull(shipments.deletedAt), ne(shipments.status, 'CANCELLED')))) as Row[];
+      if (body.planPct !== undefined) {
+        const pi = docTables.proformaInvoices.header;
+        await tx.update(pi).set({ planPct: String(body.planPct), updatedAt: new Date(), updatedBy: ctx.userId }).where(eq(pi.id, req.params.piId));
+      }
+      const existing =(await tx.select().from(shipments).where(and(eq(shipments.proformaInvoiceId, req.params.piId), isNull(shipments.deletedAt), ne(shipments.status, 'CANCELLED')))) as Row[];
       if (existing.length && !body.replace) throw conflict(`This order already has ${existing.length} lot(s)`, 'Tick "Replace the planned lots" to plan again, or edit the lots by hand.');
       const started = existing.filter((s) => s.status !== 'PLANNED' || s.productionOrderId || s.commercialInvoiceId || s.oceanBillId || s.blNumber || s.invoiceNumber);
       if (started.length) throw conflict(`Lot ${started.map((s) => s.lotNo).join(', ')} has already started`, 'Lots with a production order, invoice or BL are kept; replan only the order lines not yet shipped by hand.');
@@ -485,6 +505,67 @@ export async function planningRoutes(app: FastifyInstance) {
       return r;
     });
     return reply.header('content-type', 'application/pdf').header('content-disposition', `inline; filename="${out.name}"`).send(out.body);
+  });
+
+  /** The saved lot plan as the export head's "Planning" sheet (Lot · Port · MT · KG · No. of bags · Containers). */
+  app.get<{ Params: { piId: string } }>('/planning/:piId/excel', async (req, reply) => {
+    const ctx = requireCtx(req);
+    requirePerm(ctx, 'sales.shipments', 'view');
+    requireCompany(ctx);
+    const out = await inTenantTx(ctx, async (tx) => {
+      const order = await orderHeader(tx, req.params.piId);
+      const pi = docTables.proformaInvoices.header;
+      const [h] = (await tx.select({ brand: pi.brand, blend: pi.blend, crop: pi.specCropYear }).from(pi).where(eq(pi.id, req.params.piId))) as Row[];
+      const lots = await lotsWithLines(tx, req.params.piId);
+      const input = await planInput(tx, req.params.piId);
+      return { order, h, lots, input };
+    });
+    const { order, h, lots, input } = out;
+    const kg = (name: string) => {
+      const m = /(\d{1,3}(?:\.\d+)?)\s*kgs?\b/i.exec(name.replace(/^\s*\d+\s*[x×*]\s*/i, ''));
+      return m ? `${Number(m[1])} KG` : name;
+    };
+    const CODES: Record<string, string> = { DAMMAM: 'DMM', RIYADH: 'RIY', JEDDAH: 'JED' };
+    const port = (p: unknown) => {
+      const n = str(p).replace(/\b(F\d{3}|DC|PORT)\b/gi, '').replace(/[^A-Za-z ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+      return CODES[n] ?? n.slice(0, 3);
+    };
+    const rows: (string | number | null)[][] = [];
+    rows.push([`PO- ${str(order.buyerPoRef) || str(order.number)}- ${Math.round(Number(order.totalMt ?? 0))} MT ( ${str(h?.brand) || 'Walimah'} )`]);
+    if (h?.blend) rows.push([str(h.blend)]);
+    if (h?.crop) rows.push([`Crop Year ${str(h.crop)}`]);
+    rows.push(['Lot', 'Port', 'MT', 'KG', 'No. of bags', 'Containers']);
+    let mt = 0;
+    let cont = 0;
+    for (const lot of lots) {
+      lot.lines.forEach((l, i) => {
+        rows.push([i === 0 ? `Lot - ${lot.lotNo as number}` : null, port(l.portName), Number(l.quantityMt), kg(str(l.packingName)), Number(l.bags), Number(l.containers)]);
+        mt += Number(l.quantityMt);
+        cont += Number(l.containers);
+      });
+    }
+    rows.push([null, null, Math.round(mt * 1000) / 1000, null, null, cont]);
+    // as per plan / as per order, packing × port
+    const packs = [...new Set(input.map((l) => kg(str(l.packingName))))];
+    const ports = [...new Set(input.map((l) => port(l.portName)))];
+    rows.push([], ['AS PER PLAN', ...ports, 'TOTAL', null, 'AS PER ORDER', ...ports, 'TOTAL']);
+    for (const p of packs) {
+      const plan = ports.map((pt) => lots.flatMap((l) => l.lines).filter((l) => kg(str(l.packingName)) === p && port(l.portName) === pt).reduce((s, l) => s + Number(l.quantityMt), 0));
+      const ord = ports.map((pt) => input.filter((l) => kg(str(l.packingName)) === p && port(l.portName) === pt).reduce((s, l) => s + l.quantityMt, 0));
+      const r3 = (n: number) => Math.round(n * 1000) / 1000;
+      rows.push([p, ...plan.map(r3), r3(plan.reduce((s, x) => s + x, 0)), null, p, ...ord.map(r3), r3(ord.reduce((s, x) => s + x, 0))]);
+    }
+    const XLSX = await import('xlsx');
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 11 }, { wch: 8 }, { wch: 12 }, { wch: 11 }, { wch: 8 }, { wch: 14 }, { wch: 8 }, { wch: 8 }, { wch: 10 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Planning');
+    const body = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const name = `Planning ${str(order.buyerPoRef) || str(order.number)}.xlsx`.replace(/[^A-Za-z0-9 .-]+/g, '_');
+    return reply
+      .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('content-disposition', `attachment; filename="${name}"`)
+      .send(body);
   });
 
   // ---------------------------------------------------------------- tracker

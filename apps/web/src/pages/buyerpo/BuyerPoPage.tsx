@@ -65,7 +65,7 @@ export function BuyerPoPage() {
   const steps = [
     { key: 'po', label: 'Buyer PO', done: true, hint: 'Saved' },
     { key: 'lc', label: 'LC', done: !!d.lcNumber, hint: d.lcNumber ? String(d.lcNumber) : 'Upload the LC' },
-    { key: 'plan', label: 'Planning', done: p.lots > 0, hint: p.lots ? `${p.lots} lots · ${p.containers} containers` : 'Make the lot plan', to: `/orders/${id}?tab=plan` },
+    { key: 'plan', label: 'Planning', done: p.lots > 0, hint: p.lots ? `${p.lots} lots · ${p.containers} containers` : 'Make the lot plan', to: `/buyer-pos/${id}/plan` },
     { key: 'pack', label: 'Packaging', done: p.packagingLines > 0 && p.packagingToOrder === 0, hint: p.packagingLines ? `${p.packagingLines - p.packagingToOrder}/${p.packagingLines} ordered` : 'Bags, tags, seals', to: `/orders/${id}?tab=plan` },
     { key: 'lots', label: 'Lots & shipping', done: p.lots > 0 && p.shipped === p.lots, hint: p.lots ? `${p.shipped}/${p.lots} shipped` : 'After planning', to: `/orders/${id}` },
   ];
@@ -118,6 +118,14 @@ export function BuyerPoPage() {
             return <li key={s.key}>{s.to ? <Link to={s.to}>{body}</Link> : body}</li>;
           })}
         </ol>
+        {p.lots === 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md bg-emerald-50 px-3 py-2.5">
+            <span className="flex-1 text-[13px] text-emerald-900">
+              <b>Next:</b> plan the lots — {num(d.planPct ?? 98)}% of the PO in whole 20&apos; containers, at most 25 a lot.
+            </span>
+            <Button variant="primary" onClick={() => navigate(`/buyer-pos/${id}/plan`)}>Make the plan</Button>
+          </div>
+        )}
       </Card>
 
       {/* key facts */}
