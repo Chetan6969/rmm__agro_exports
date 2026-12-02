@@ -273,7 +273,7 @@ export const DOC_LIST: DocDef[] = [
       { name: 'deliveryDate', label: 'Delivery date (buyer PO)', type: 'date', help: 'The delivery date written on the buyer PO' },
       { name: 'ourPiRef', label: 'Our PI quoted in the PO', type: 'text', maxLength: 128, help: 'e.g. "PI-PF/MF/1811-1 Date: 18.11.2026"' },
       { name: 'packagingSuppliersNote', label: 'Packaging suppliers named by the buyer', type: 'text', maxLength: 255, help: 'e.g. "Jute bags: GK Impex; seal: JIO Seals"' },
-      { name: 'planPct', label: 'Plan % of the order', type: 'decimal', precision: 6, scale: 2, default: 98, help: 'Planning ships this % of each PO line (98 = the LC tolerance of −2%)' },
+      { name: 'planPct', label: 'Plan % of the order', type: 'decimal', precision: 6, scale: 2, default: 100, help: 'Target of the plan (100 = the PO quantity); it moves within the LC tolerance so the lots come out full' },
       ...lcDetails,
       ...commercial,
       { name: 'deliveryTimeline', label: 'Delivery / shipment period', type: 'text', maxLength: 255 },

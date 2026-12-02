@@ -451,7 +451,7 @@ export async function orderDraft(tx: Tx, ctx: RequestContext, item: Item) {
   h.blend = blank(f.blend);
   h.ourPiRef = blank(f.ourPiRef);
   h.packagingSuppliersNote = blank(f.packagingSuppliers);
-  h.planPct = h.planPct ?? 98;
+  h.planPct = h.planPct ?? 100;
   ref('buyerId', s.buyer, f.buyerName);
   ref('portOfLoadingId', s.portOfLoading, f.portOfLoading);
   ref('portOfDischargeId', s.portOfDischarge, f.portOfDischarge);

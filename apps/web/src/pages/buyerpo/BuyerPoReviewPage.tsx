@@ -208,8 +208,8 @@ export function BuyerPoReviewPage() {
               <Field label="Crop year">
                 <input className={input} value={(h.specCropYear as string) ?? ''} onChange={(e) => set({ specCropYear: e.target.value })} />
               </Field>
-              <Field label="Plan % of the order" hint="98 = LC tolerance −2%">
-                <input type="number" step="0.5" className={input} value={String(h.planPct ?? 98)} onChange={(e) => set({ planPct: e.target.value })} />
+              <Field label="Plan % of the order" hint="100 = the PO quantity; the plan moves within the LC tolerance">
+                <input type="number" step="0.5" className={input} value={String(h.planPct ?? 100)} onChange={(e) => set({ planPct: e.target.value })} />
               </Field>
               <div className="col-span-2 md:col-span-3">
                 <Field label="Our PI quoted in the PO">

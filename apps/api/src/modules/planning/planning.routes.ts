@@ -53,7 +53,7 @@ async function orderHeader(tx: Tx, piId: string) {
   const cu = masterTables.customers;
   const co = masterTables.countries;
   const [o] = (await tx
-    .select({ id: pi.id, number: pi.documentNumber, date: pi.documentDate, status: pi.status, orderSource: pi.orderSource, buyerPoRef: pi.buyerPoRef, lcNumber: pi.lcNumber, totalMt: pi.totalQuantityMt, buyer: orderBuyer(), country: sql<string | null>`coalesce(${co.name}, ${pi.destinationCountryIdText})`, region: co.region, planPct: pi.planPct, ourPiRef: pi.ourPiRef })
+    .select({ id: pi.id, number: pi.documentNumber, date: pi.documentDate, status: pi.status, orderSource: pi.orderSource, buyerPoRef: pi.buyerPoRef, lcNumber: pi.lcNumber, totalMt: pi.totalQuantityMt, buyer: orderBuyer(), country: sql<string | null>`coalesce(${co.name}, ${pi.destinationCountryIdText})`, region: co.region, planPct: pi.planPct, ourPiRef: pi.ourPiRef, lcTolerancePct: pi.lcTolerancePct })
     .from(pi)
     .leftJoin(cu, eq(cu.id, pi.buyerId))
     .leftJoin(co, eq(co.id, pi.destinationCountryId))
@@ -140,7 +140,9 @@ const optsSchema = z.object({
   planPct: z.number().min(50).max(150).optional(),
   minPiece: z.number().int().min(1).max(20).optional(),
   overrides: z.record(z.string(), z.number().int().min(0).max(500)).optional(),
-  sequence: z.enum(['order', 'dispatch']).optional(),
+  sequence: z.enum(['port', 'order', 'dispatch']).optional(),
+  tolerancePct: z.number().min(0).max(20).optional(),
+  fitLots: z.boolean().optional(),
 });
 
 // ------------------------------------------------------------------ tracker / checklist helpers
@@ -277,7 +279,8 @@ export async function planningRoutes(app: FastifyInstance) {
         order,
         input,
         packings,
-        options: { ...DEFAULT_PLAN_OPTIONS, planPct: Number(order.planPct ?? DEFAULT_PLAN_OPTIONS.planPct) || DEFAULT_PLAN_OPTIONS.planPct },
+        // target % of the PO and the LC tolerance the plan may move within
+        options: { ...DEFAULT_PLAN_OPTIONS, planPct: Number(order.planPct ?? DEFAULT_PLAN_OPTIONS.planPct) || DEFAULT_PLAN_OPTIONS.planPct, tolerancePct: order.lcTolerancePct != null ? Number(order.lcTolerancePct) : DEFAULT_PLAN_OPTIONS.tolerancePct },
         suggestedMarket: str(order.region).toLowerCase().includes('europe') ? 'EU' : 'GULF',
         lots,
         supplierHints: await supplierHints(tx, req.params.piId),
@@ -349,8 +352,8 @@ export async function planningRoutes(app: FastifyInstance) {
       .object({
         freePct: z.number().min(0).max(50).default(2),
         components: z.array(z.enum(PACKAGING_COMPONENTS.map((c) => c.key) as [PackagingComponent, ...PackagingComponent[]])).min(1).default(ALL_PACKAGING_COMPONENTS),
-        /** 'po' = PO quantity × plan % (how the export head orders packaging); 'plan' = the bags in the planned lots. */
-        basis: z.enum(['po', 'plan']).default('po'),
+        /** 'plan' = the bags in the planned lots (what ships); 'po' = PO quantity × plan %. */
+        basis: z.enum(['po', 'plan']).default('plan'),
       })
       .parse(req.body ?? {});
     return inTenantTx(ctx, async (tx) => {
@@ -358,7 +361,7 @@ export async function planningRoutes(app: FastifyInstance) {
       const lots = await lotsWithLines(tx, req.params.piId);
       const lines = lots.filter((l) => l.status !== 'CANCELLED').flatMap((l) => l.lines);
       if (!lines.length) throw badRequest('Plan the lots first', 'Packaging is worked out from the bags in the planned lots.');
-      const pct = (Number(order.planPct ?? 98) || 98) / 100;
+      const pct = (Number(order.planPct ?? 100) || 100) / 100;
       const basisLines =
         body.basis === 'po'
           ? (await planInput(tx, req.params.piId)).map((l) => ({ packingTypeId: l.packingTypeId, packingName: l.packingName, bags: l.packKg > 0 ? (l.quantityMt * pct * 1000) / l.packKg : 0, innerPacks: l.innerPacks, packKg: l.packKg }))

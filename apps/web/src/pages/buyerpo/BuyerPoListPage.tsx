@@ -47,6 +47,8 @@ export function BuyerPoListPage() {
 
   const rows = q.data?.rows ?? [];
   return (
+    // the layout does not scroll: each page scrolls itself
+    <div className="min-h-0 flex-1 overflow-y-auto">
     <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
       <PageHeader title="Buyer POs" subtitle={`${session?.activeCompany?.name ?? ''} · upload the buyer's purchase order and the whole flow starts from it`} />
 
@@ -132,6 +134,7 @@ export function BuyerPoListPage() {
           </table>
         </Card>
       )}
+    </div>
     </div>
   );
 }

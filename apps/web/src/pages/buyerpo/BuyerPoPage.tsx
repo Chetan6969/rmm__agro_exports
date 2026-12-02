@@ -72,6 +72,8 @@ export function BuyerPoPage() {
   ];
 
   return (
+    // the layout does not scroll: each page scrolls itself
+    <div className="min-h-0 flex-1 overflow-y-auto">
     <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
       {/* header */}
       <div className="flex flex-wrap items-start gap-3">
@@ -123,7 +125,7 @@ export function BuyerPoPage() {
           // the one thing to do next, as a button
           const next =
             p.lots === 0
-              ? { text: `plan the lots — ${num(d.planPct ?? 98)}% of the PO in whole 20' containers, at most 25 a lot.`, label: 'Make the plan', to: `/buyer-pos/${id}/plan` }
+              ? { text: `plan the lots — whole 20' containers, the PO quantity within the LC tolerance (±${num(d.lcTolerancePct ?? 2)}%), lots of at most 25, port by port.`, label: 'Make the plan', to: `/buyer-pos/${id}/plan` }
               : p.packagingLines === 0
                 ? { text: 'work out the packaging — bags, inner bags, tags, strips, seals and master bags, with the 2% spare.', label: 'Work out packaging', to: `/buyer-pos/${id}/packaging` }
                 : p.packagingToOrder > 0
@@ -149,7 +151,7 @@ export function BuyerPoPage() {
         <Fact label="Terms" value={[d.incoterm, d.portOfLoadingIdLabel ?? d.portOfLoadingIdText].filter(Boolean).join(' ')} />
         <Fact label="Payment" value={String(d.paymentTerms ?? '')} />
         <Fact label="Blend · crop" value={[d.blend, d.specCropYear ? `Crop ${String(d.specCropYear)}` : ''].filter(Boolean).join(' · ')} />
-        <Fact label="Plan %" value={`${num(d.planPct ?? 98)}% of the PO`} />
+        <Fact label="Plan" value={`${num(d.planPct ?? 100)}% of the PO, ±${num(d.lcTolerancePct ?? 2)}%`} />
         <div className="col-span-2 md:col-span-4">
           <Fact label="Packaging suppliers named by the buyer" value={String(d.packagingSuppliersNote ?? '')} />
         </div>
@@ -199,6 +201,7 @@ export function BuyerPoPage() {
       <LcCard order={d} orderId={id} lcFileId={lcFile?.fileId ?? null} lcItem={lcItem.data ?? null} onSaved={refresh} />
 
       <FlowTree file={file.data} orderId={id} poFileId={poFile?.fileId ?? null} lcFileId={lcFile?.fileId ?? null} lcNumber={d.lcNumber ? String(d.lcNumber) : null} />
+    </div>
     </div>
   );
 }

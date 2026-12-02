@@ -45,7 +45,7 @@ export function BuyerPoPackagingPage() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['planning', id], queryFn: () => api.get<Data>(`/planning/${id}`) });
   const [freePct, setFreePct] = useState(2);
-  const [basis, setBasis] = useState<'po' | 'plan'>('po');
+  const [basis, setBasis] = useState<'po' | 'plan'>('plan');
   const [busy, setBusy] = useState<string | null>(null);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['planning', id] });
@@ -96,6 +96,8 @@ export function BuyerPoPackagingPage() {
   // one block per packing, in the order the items came
   const packs = [...new Set(items.map((i) => i.packingName))];
   return (
+    // the layout does not scroll: each page scrolls itself
+    <div className="min-h-0 flex-1 overflow-y-auto">
     <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-start gap-3">
         <button type="button" onClick={() => navigate(`/buyer-pos/${id}`)} className="mt-1 rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="Back to the Buyer PO">
@@ -140,8 +142,8 @@ export function BuyerPoPackagingPage() {
         <label className="block">
           <span className="mb-1 block text-[12px] font-medium text-slate-600">Work out on</span>
           <select className="rounded-md border border-slate-300 px-2 py-1 text-[13px]" value={basis} onChange={(e) => setBasis(e.target.value as 'po' | 'plan')}>
-            <option value="po">PO quantity × plan % (as the export head orders)</option>
-            <option value="plan">the bags in the planned lots</option>
+            <option value="plan">the planned lots (what will ship)</option>
+            <option value="po">the PO quantity × target %</option>
           </select>
         </label>
         <Button onClick={() => void work()} disabled={!!busy || !planned}>
@@ -227,6 +229,7 @@ export function BuyerPoPackagingPage() {
           </table>
         </Card>
       )}
+    </div>
     </div>
   );
 }

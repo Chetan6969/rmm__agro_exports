@@ -3,7 +3,7 @@
  * every PO line → whole 20' containers at the plan % → lots of at most N containers, filled in PO order.
  * Everything recalculates as you type; "Save plan" creates the lots.
  */
-import { DEFAULT_PLAN_OPTIONS, getEntity, lineContainers, planLots, type PlanLineInput, type PlannedLot } from '@rmm/shared';
+import { DEFAULT_PLAN_OPTIONS, getEntity, planContainers, planLots, type PlanLineInput, type PlannedLot } from '@rmm/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowLeft, Download, Minus, Plus, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -46,16 +46,19 @@ export function BuyerPoPlanPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['planning', id], queryFn: () => api.get<PlanData>(`/planning/${id}`) });
-  const [pct, setPct] = useState(98);
+  const [pct, setPct] = useState(100);
+  const [tol, setTol] = useState(2);
+  const [fitLots, setFitLots] = useState(true);
   const [maxLot, setMaxLot] = useState(25);
-  const [sequence, setSequence] = useState<'order' | 'dispatch'>('order');
+  const [sequence, setSequence] = useState<'port' | 'order' | 'dispatch'>('port');
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [pack, setPack] = useState<Record<string, { kg: string; bags: string }>>({});
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!q.data) return;
-    setPct(num(q.data.options.planPct ?? 98) || 98);
+    setPct(num(q.data.options.planPct ?? 100) || 100);
+    setTol(num(q.data.options.tolerancePct ?? 2));
     setPack(Object.fromEntries(q.data.packings.map((p) => [p.id, { kg: String(num(p.netWeightKg) || ''), bags: p.bagsPerContainer ? String(p.bagsPerContainer) : '' }])));
   }, [q.data]);
 
@@ -69,8 +72,9 @@ export function BuyerPoPlanPage() {
       return p && kg > 0 && bags > 0 ? { ...l, packKg: kg, containerLoadMt: r3((kg * bags) / 1000) } : l;
     });
   }, [q.data, pack]);
-  const opts = { ...DEFAULT_PLAN_OPTIONS, planPct: pct, maxContainersPerLot: maxLot, sequence, overrides };
-  const lots: PlannedLot[] = useMemo(() => planLots(lines, opts), [lines, pct, maxLot, sequence, overrides]); // eslint-disable-line react-hooks/exhaustive-deps
+  const opts = { ...DEFAULT_PLAN_OPTIONS, planPct: pct, tolerancePct: tol, fitLots, maxContainersPerLot: maxLot, sequence, overrides };
+  const counts = useMemo(() => planContainers(lines, opts), [lines, pct, tol, fitLots, maxLot, overrides]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lots: PlannedLot[] = useMemo(() => planLots(lines, opts), [lines, pct, tol, fitLots, maxLot, sequence, overrides]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (q.error) return <div className="p-6"><ErrorBox error={q.error} /></div>;
   if (!q.data) return <div className="p-6"><Spinner /></div>;
@@ -129,11 +133,20 @@ export function BuyerPoPlanPage() {
   };
 
   // pack × port rows, in PO order
-  const rows = lines
-    .map((l) => ({ l, c: lineContainers(l, opts) }))
-    .filter((x) => x.l.quantityMt > 0);
+  const rows = lines.map((l, i) => ({ l, c: counts[i] })).filter((x) => x.l.quantityMt > 0);
+  // per packing: ordered, planned, and whether it stays within the LC tolerance
+  const byPacking = [...new Set(rows.map((r) => r.l.packingName ?? '—'))].map((name) => {
+    const rs = rows.filter((r) => (r.l.packingName ?? '—') === name);
+    const ordered = r3(rs.reduce((s, r) => s + r.l.quantityMt, 0));
+    const planned = r3(rs.reduce((s, r) => s + r.c.containers * r.c.load, 0));
+    const share = ordered ? (planned / ordered) * 100 : 0;
+    return { name, ordered, planned, share, ok: Math.abs(share - 100) <= tol + 1e-9, adjusted: rs.reduce((s, r) => s + r.c.adjusted, 0) };
+  });
+  const sharePct = orderMt ? (planMt / orderMt) * 100 : 0;
 
   return (
+    // the layout does not scroll: each page scrolls itself
+    <div className="min-h-0 flex-1 overflow-y-auto">
     <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-start gap-3">
         <button type="button" onClick={() => navigate(`/buyer-pos/${id}`)} className="mt-1 rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="Back to the Buyer PO">
@@ -143,7 +156,8 @@ export function BuyerPoPlanPage() {
           <div className="text-[12px] font-medium text-slate-500 uppercase">Planning</div>
           <h1 className="text-xl font-semibold text-slate-900">PO {String(d.order.buyerPoRef ?? d.order.number ?? '')}</h1>
           <div className="text-[13px] text-slate-500">
-            As per order {mt(orderMt)} MT → as per plan <b className="text-slate-800">{mt(planMt)} MT</b> in <b className="text-slate-800">{containers} containers</b>, {lots.length} lots
+            As per order {mt(orderMt)} MT → as per plan <b className="text-slate-800">{mt(planMt)} MT</b> ({sharePct.toFixed(2)}%) in <b className="text-slate-800">{containers} containers</b>, {lots.length} lots
+            {lots.length > 0 && lots.every((l) => l.containers === maxLot) ? ' — every lot full' : ''}
           </div>
         </div>
         <div className="flex gap-2">
@@ -172,19 +186,28 @@ export function BuyerPoPlanPage() {
       {/* settings */}
       <Card className="flex flex-wrap items-end gap-5 p-4">
         <label className="block">
-          <span className="mb-1 block text-[12px] font-medium text-slate-600">Plan % of the PO</span>
+          <span className="mb-1 block text-[12px] font-medium text-slate-600">Target % of the PO</span>
           <input type="number" step="0.5" className={input} value={pct} onChange={(e) => setPct(num(e.target.value) || 0)} />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[12px] font-medium text-slate-600">LC tolerance ± %</span>
+          <input type="number" step="0.5" className={input} value={tol} onChange={(e) => setTol(Math.max(0, num(e.target.value)))} />
         </label>
         <label className="block">
           <span className="mb-1 block text-[12px] font-medium text-slate-600">Max containers in a lot</span>
           <input type="number" className={input} value={maxLot} onChange={(e) => setMaxLot(Math.max(1, Math.round(num(e.target.value))))} />
         </label>
         <label className="block">
-          <span className="mb-1 block text-[12px] font-medium text-slate-600">Fill lots in the order of</span>
-          <select className="rounded-md border border-slate-300 px-2 py-1 text-[13px]" value={sequence} onChange={(e) => setSequence(e.target.value as 'order' | 'dispatch')}>
-            <option value="order">the PO (packing by packing, port by port)</option>
+          <span className="mb-1 block text-[12px] font-medium text-slate-600">Fill lots</span>
+          <select className="rounded-md border border-slate-300 px-2 py-1 text-[13px]" value={sequence} onChange={(e) => setSequence(e.target.value as 'port' | 'order' | 'dispatch')}>
+            <option value="port">port by port (all packings of a port together)</option>
+            <option value="order">in the order of the PO (packing by packing)</option>
             <option value="dispatch">dispatch month first</option>
           </select>
+        </label>
+        <label className="flex items-center gap-2 pb-1 text-[13px] text-slate-700">
+          <input type="checkbox" checked={fitLots} onChange={(e) => setFitLots(e.target.checked)} className="size-4 accent-emerald-600" />
+          Add / drop containers within ±{tol}% so the lots are full
         </label>
         {Object.keys(overrides).length > 0 && (
           <Button variant="ghost" onClick={() => setOverrides({})}>
@@ -241,10 +264,39 @@ export function BuyerPoPlanPage() {
         {noLoad.length > 0 && <p className="px-4 py-2 text-[12.5px] text-amber-700">Enter the rice per bag and bags per container for {noLoad.map((p) => p.name).join(', ')} (e.g. 40 kg × 580 bags = 23.2 MT). Until then {DEFAULT_PLAN_OPTIONS.defaultContainerLoadMt} MT a container is assumed.</p>}
       </Card>
 
+      {/* each packing against its order and the LC tolerance */}
+      <Card className="overflow-x-auto p-0">
+        <div className="border-b border-slate-200 px-4 py-2.5 text-[13px] font-semibold text-slate-800">
+          Per packing <span className="font-normal text-slate-500">· the plan may be ±{tol}% of the order (LC tolerance)</span>
+        </div>
+        <table className="w-full text-[13px]">
+          <thead className="bg-slate-50 text-[12px] text-slate-500">
+            <tr>
+              <th className="px-4 py-2 text-left">Packing</th>
+              <th className="px-3 py-2 text-right">As per order (MT)</th>
+              <th className="px-3 py-2 text-right">Allowed (MT)</th>
+              <th className="px-3 py-2 text-right">As per plan (MT)</th>
+              <th className="px-4 py-2 text-right">% of order</th>
+            </tr>
+          </thead>
+          <tbody>
+            {byPacking.map((b) => (
+              <tr key={b.name} className="border-t border-slate-100">
+                <td className="px-4 py-1.5">{kgLabel(b.name)}{b.adjusted ? <span className="ml-2 text-[12px] text-sky-700">({b.adjusted > 0 ? '+' : ''}{b.adjusted} container{Math.abs(b.adjusted) === 1 ? '' : 's'} to fill the lots)</span> : null}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{mt(b.ordered)}</td>
+                <td className="px-3 py-1.5 text-right text-slate-500 tabular-nums">{mt(r3(b.ordered * (1 - tol / 100)))} – {mt(r3(b.ordered * (1 + tol / 100)))}</td>
+                <td className="px-3 py-1.5 text-right font-medium tabular-nums">{mt(b.planned)}</td>
+                <td className={`px-4 py-1.5 text-right font-semibold tabular-nums ${b.ok ? 'text-emerald-700' : 'text-red-600'}`}>{b.share.toFixed(2)}%{b.ok ? '' : ' — outside'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+
       {/* containers per packing and port */}
       <Card className="overflow-x-auto p-0">
         <div className="border-b border-slate-200 px-4 py-2.5 text-[13px] font-semibold text-slate-800">
-          Containers per packing and port <span className="font-normal text-slate-500">· {pct}% of the PO, to whole containers — use − / + to change</span>
+          Containers per packing and port <span className="font-normal text-slate-500">· whole containers, blue = changed by hand — use − / + to change</span>
         </div>
         <table className="w-full text-[13px]">
           <thead className="bg-slate-50 text-[12px] text-slate-500">
@@ -273,6 +325,7 @@ export function BuyerPoPlanPage() {
                         <Minus className="size-3.5" />
                       </button>
                       <span className={`w-8 text-center font-semibold tabular-nums ${c.byHand ? 'text-sky-700' : ''}`}>{c.containers}</span>
+                      {c.adjusted !== 0 && <span className="text-[11px] text-sky-700" title="Changed within the LC tolerance so the lots are full">{c.adjusted > 0 ? '+' : ''}{c.adjusted}</span>}
                       <button type="button" className="rounded border border-slate-300 p-0.5 hover:bg-slate-100" onClick={() => bump(l.lineId, c.containers, 1)} aria-label="One container more">
                         <Plus className="size-3.5" />
                       </button>
@@ -344,6 +397,7 @@ export function BuyerPoPlanPage() {
           </tfoot>
         </table>
       </Card>
+    </div>
     </div>
   );
 }

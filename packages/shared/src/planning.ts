@@ -30,25 +30,127 @@ export interface PlanOptions {
   maxContainersPerLot: number;
   /** Used when the packing master has no container load. */
   defaultContainerLoadMt: number;
-  /** % of each order line that is planned (98 = the LC's −2% tolerance). */
+  /** Target % of each order line (100 = the order quantity). */
   planPct?: number;
+  /** ± % a packing's planned quantity may differ from the order (the LC tolerance, e.g. 2). */
+  tolerancePct?: number;
+  /** Within the tolerance, add or drop whole containers so the lots come out full. */
+  fitLots?: boolean;
   /** A line split across two lots never leaves a piece smaller than this many containers. */
   minPiece?: number;
   /** Containers chosen by hand for an order line (lineId → containers), instead of the worked-out count. */
   overrides?: Record<string, number>;
-  /** 'order' = lines in the order of the PO (packing by packing, port by port); 'dispatch' = by dispatch window first. */
-  sequence?: 'order' | 'dispatch';
+  /**
+   * 'port' = destination by destination, every packing of a port together (one port → as few lots as possible);
+   * 'order' = lines in the order of the PO (packing by packing, port by port); 'dispatch' = by dispatch window first.
+   */
+  sequence?: 'port' | 'order' | 'dispatch';
 }
 
-export const DEFAULT_PLAN_OPTIONS: PlanOptions = { maxContainersPerLot: 25, defaultContainerLoadMt: 23, planPct: 98, minPiece: 2, sequence: 'order' };
+export const DEFAULT_PLAN_OPTIONS: PlanOptions = { maxContainersPerLot: 25, defaultContainerLoadMt: 23, planPct: 100, tolerancePct: 2, fitLots: true, minPiece: 2, sequence: 'port' };
 
-/** Containers for one order line: (quantity × plan %) ÷ container load, to the nearest whole container. */
+/** Containers for one order line on its own: (quantity × plan %) ÷ container load, to the nearest whole container. */
 export function lineContainers(l: Pick<PlanLineInput, 'lineId' | 'quantityMt' | 'containerLoadMt'>, opts: PlanOptions = DEFAULT_PLAN_OPTIONS) {
   const load = l.containerLoadMt > 0 ? l.containerLoadMt : opts.defaultContainerLoadMt;
   const hand = l.lineId ? opts.overrides?.[l.lineId] : undefined;
   if (hand !== undefined && hand >= 0) return { load, containers: Math.floor(hand), byHand: true };
   const pct = (opts.planPct ?? 100) / 100;
   return { load, containers: l.quantityMt > 0 ? Math.max(1, Math.round(r3((l.quantityMt * pct) / load))) : 0, byHand: false };
+}
+
+export interface LineContainers {
+  load: number;
+  containers: number;
+  byHand: boolean;
+  /** Containers added (+) or dropped (−) within the tolerance to fill the lots. */
+  adjusted: number;
+}
+
+/** Packing of a line, for grouping (the LC tolerance applies per packing). */
+const packKey = (l: PlanLineInput) => l.packingTypeId ?? l.packingName ?? '?';
+
+/**
+ * Containers for every order line (same order as `input`). Each line starts at its own rounded count; then,
+ * with `fitLots`, whole containers are added or dropped so the total fills complete lots — but every packing
+ * stays within ± tolerance % of what was ordered, and lines set by hand are never touched.
+ */
+export function planContainers(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLAN_OPTIONS): LineContainers[] {
+  const out: LineContainers[] = input.map((l) => ({ ...lineContainers(l, opts), adjusted: 0 }));
+  const tol = Math.max(0, opts.tolerancePct ?? 0) / 100;
+  const max = Math.max(1, Math.floor(opts.maxContainersPerLot));
+  if (!opts.fitLots || !tol) return out;
+  const pct = (opts.planPct ?? 100) / 100;
+  // per packing: lines that may move, the order, and how far the plan may go (in containers)
+  const groups = new Map<string, { idx: number[]; orderMt: number; fixedMt: number; load: number }>();
+  input.forEach((l, i) => {
+    if (l.quantityMt <= 0) return;
+    const g = groups.get(packKey(l)) ?? { idx: [], orderMt: 0, fixedMt: 0, load: out[i].load };
+    g.orderMt += l.quantityMt;
+    if (out[i].byHand) g.fixedMt += out[i].containers * out[i].load;
+    else g.idx.push(i);
+    groups.set(packKey(l), g);
+  });
+  const free = (g: { idx: number[] }) => g.idx.reduce((s, i) => s + out[i].containers, 0);
+  const band = [...groups.values()]
+    .filter((g) => g.idx.length)
+    .map((g) => {
+      const lo = Math.max(g.idx.length, Math.ceil(r3((g.orderMt * (1 - tol) - g.fixedMt) / g.load) - 1e-9));
+      const hi = Math.max(lo, Math.floor(r3((g.orderMt * (1 + tol) - g.fixedMt) / g.load) + 1e-9));
+      return { g, lo, hi };
+    });
+  // the line of a packing that most wants one more (+1) or one less (−1) container
+  const want = (i: number) => (input[i].quantityMt * pct) / out[i].load - out[i].containers;
+  const step = (b: (typeof band)[number], dir: 1 | -1) => {
+    const i = [...b.g.idx].filter((x) => dir > 0 || out[x].containers > 1).sort((a, c) => (want(c) - want(a)) * dir)[0];
+    if (i === undefined) return false;
+    out[i].containers += dir;
+    out[i].adjusted += dir;
+    return true;
+  };
+  // 1. every packing inside its band
+  for (const b of band) {
+    while (free(b.g) < b.lo && step(b, 1));
+    while (free(b.g) > b.hi && step(b, -1));
+  }
+  // 2. the nearest total of full lots the bands allow
+  const total = out.reduce((s, x) => s + x.containers, 0);
+  const fixed = total - band.reduce((s, b) => s + free(b.g), 0);
+  const lo = fixed + band.reduce((s, b) => s + b.lo, 0);
+  const hi = fixed + band.reduce((s, b) => s + b.hi, 0);
+  const options: number[] = [];
+  for (let m = Math.ceil(lo / max) * max; m <= hi; m += max) options.push(m);
+  if (!options.length) return out;
+  const target = options.sort((a, c) => Math.abs(a - total) - Math.abs(c - total) || c - a)[0];
+  let delta = target - total;
+  while (delta !== 0) {
+    const dir: 1 | -1 = delta > 0 ? 1 : -1;
+    // the packing furthest from its order in that direction, with room left in its band
+    const pick = band
+      .filter((b) => (dir > 0 ? free(b.g) < b.hi : free(b.g) > b.lo))
+      .sort((a, c) => {
+        const gap = (b: (typeof band)[number]) => (b.g.orderMt * pct - b.g.fixedMt - free(b.g) * b.g.load) / b.g.load;
+        return (gap(c) - gap(a)) * dir;
+      })[0];
+    if (!pick || !step(pick, dir)) break;
+    delta -= dir;
+  }
+  return out;
+}
+
+/**
+ * Order lines in the order lots are filled: 'port' keeps every packing of a destination together (ports in the
+ * order the PO first names them), 'order' follows the PO, 'dispatch' takes the earliest dispatch window first.
+ */
+function fillOrder(input: PlanLineInput[], sequence: PlanOptions['sequence']) {
+  const ports: string[] = [];
+  for (const l of input) {
+    const p = (l.portId ?? l.portName ?? '').toString();
+    if (!ports.includes(p)) ports.push(p);
+  }
+  return input
+    .map((l, i) => ({ l, i, w: dispatchWindow(l.dispatchBy), p: ports.indexOf((l.portId ?? l.portName ?? '').toString()) }))
+    .filter((x) => x.l.quantityMt > 0)
+    .sort((a, b) => (sequence === 'dispatch' ? a.w.key.localeCompare(b.w.key) : 0) || (sequence === 'port' ? a.p - b.p : 0) || a.i - b.i);
 }
 
 export interface PlannedLotLine extends Omit<PlanLineInput, 'quantityMt'> {
@@ -82,19 +184,18 @@ export function dispatchWindow(date: string | null): { key: string; label: strin
 }
 
 /**
- * The export head's plan (the "Planning" sheet): every order line becomes whole 20' containers at the plan %
- * (lineContainers), then the lines fill lots of at most N containers one after another, in the order of the PO
- * (packing by packing, port by port). A line may run on into the next lot, but never leaves a piece smaller
- * than `minPiece` containers in either lot — then the whole line starts the next lot instead.
+ * The export head's plan (the "Planning" sheet): every order line becomes whole 20' containers (planContainers:
+ * the plan %, then fitted within the LC tolerance so lots come out full), then the lines fill lots of at most N
+ * containers one after another — port by port by default, so the packings of one destination share a lot. A line
+ * may run on into the next lot, but never leaves a piece smaller than `minPiece` containers in either lot — then
+ * the whole line starts the next lot instead.
  */
 export function planLots(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLAN_OPTIONS): PlannedLot[] {
   if (opts.planPct === undefined) return planLotsByWindow(input, opts);
   const max = Math.max(1, Math.floor(opts.maxContainersPerLot));
   const minPiece = Math.max(1, Math.floor(opts.minPiece ?? 1));
-  const ordered = input
-    .map((l, i) => ({ l, i, w: dispatchWindow(l.dispatchBy) }))
-    .filter((x) => x.l.quantityMt > 0)
-    .sort((a, b) => (opts.sequence === 'dispatch' ? a.w.key.localeCompare(b.w.key) : 0) || a.i - b.i);
+  const counts = planContainers(input, opts);
+  const ordered = fillOrder(input, opts.sequence);
   const lots: PlannedLot[] = [];
   let cur: PlannedLot | null = null;
   const open = (w: { label: string; end: string | null }) => {
@@ -102,8 +203,8 @@ export function planLots(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLA
     lots.push(cur);
     return cur;
   };
-  for (const { l, w } of ordered) {
-    const { load, containers } = lineContainers(l, opts);
+  for (const { l, i, w } of ordered) {
+    const { load, containers } = counts[i];
     let left = containers;
     while (left > 0) {
       let lot: PlannedLot = cur ?? open(w);
@@ -113,8 +214,11 @@ export function planLots(input: PlanLineInput[], opts: PlanOptions = DEFAULT_PLA
         room = max;
       }
       const take = Math.min(room, left);
-      // splitting here would leave a tiny piece in this lot or the next: start the next lot with the whole rest
-      if (take < left && lot.containers > 0 && (take < minPiece || left - take < minPiece)) {
+      // splitting here would leave a tiny piece in this lot or the next: start the next lot with the whole rest —
+      // unless the piece just fills this lot up, or this lot already ships the same packing to the same port
+      const samePlace = lot.lines.some((x) => (x.packingTypeId ?? x.packingName) === (l.packingTypeId ?? l.packingName) && (x.portId ?? x.portName) === (l.portId ?? l.portName));
+      const fillsLot = take === room && left - take >= minPiece;
+      if (take < left && lot.containers > 0 && !samePlace && !fillsLot && (take < minPiece || left - take < minPiece)) {
         lot = open(w);
         continue;
       }
