@@ -10,6 +10,7 @@ import { Badge, Button, Card, ErrorBox, Spinner } from '../../components/ui';
 import { api } from '../../lib/api';
 import { showError } from '../../lib/notify';
 import type { OrderFile } from '../flow/orderTypes';
+import { FlowTree } from './FlowTree';
 import { fileUrl, lineLabel, money, mt, num, orderGrid, r3, uploadDocument, waitForReading, type IntakeItem, type Row } from './common';
 
 /** Size of the retail pack in kg: "4X10 KGS …" → 10, "1*40 KGS …" → 40, "Walimah 5 Kg" → 5. */
@@ -196,6 +197,8 @@ export function BuyerPoPage() {
       </Card>
 
       <LcCard order={d} orderId={id} lcFileId={lcFile?.fileId ?? null} lcItem={lcItem.data ?? null} onSaved={refresh} />
+
+      <FlowTree file={file.data} orderId={id} poFileId={poFile?.fileId ?? null} lcFileId={lcFile?.fileId ?? null} lcNumber={d.lcNumber ? String(d.lcNumber) : null} />
     </div>
   );
 }

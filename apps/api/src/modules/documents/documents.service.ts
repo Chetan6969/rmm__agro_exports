@@ -44,6 +44,7 @@ import { audit } from '../../core/audit.js';
 import { can, requireCompany, requirePerm, type RequestContext } from '../../core/context.js';
 import { badRequest, conflict, forbidden, notFound } from '../../core/errors.js';
 import { shipments } from '../../db/schema/shipments.js';
+import { shipmentLines } from '../../db/schema/intake.js';
 import { allocateNumber, noteTypedNumber } from '../numbering.js';
 
 type Row = Record<string, unknown>;
@@ -860,7 +861,22 @@ export async function draftDocument(tx: Tx, ctx: RequestContext, key: string, fr
     const names = new Set(def.lines.map((f) => f.name));
     const scaled = isPositive(piTotal) && cmp(lotQty, piTotal) !== 0;
     const share = (x: unknown, s: number) => (x === null || x === undefined || !isPositive(String(x)) ? x : round(divideExact(mul(String(x), lotQty, 9), piTotal), s));
-    for (const pl of plines) {
+    // a planned lot says exactly which order lines it ships (packing × port) and how much: invoice those
+    const lotLines = (await tx.select().from(shipmentLines).where(eq(shipmentLines.shipmentId, shipmentId)).orderBy(asc(shipmentLines.position))) as Row[];
+    const planned = lotLines.filter((ll) => ll.orderLineId && plines.some((pl) => pl.id === ll.orderLineId));
+    for (const ll of planned) {
+      const pl = plines.find((x) => x.id === ll.orderLineId)!;
+      const line: Row = { sourceLineId: null };
+      for (const f of def.lines) if (names.has(f.name) && pl[f.name] !== undefined) line[f.name] = pl[f.name];
+      for (const f of def.lines) if (line[f.name] === undefined && f.default !== undefined) line[f.name] = f.default;
+      const q = round(String(ll.quantityMt ?? '0'), 3);
+      line.quantityMt = q;
+      line.noOfBags = Number(ll.bags ?? 0);
+      // gross weight of the shipped part, in the PO line's proportion
+      line.grossWtMt = pl.grossWtMt && isPositive(String(pl.quantityMt ?? '0')) ? round(divideExact(mul(String(pl.grossWtMt), q, 9), round(String(pl.quantityMt), 3)), 3) : null;
+      lines.push(line);
+    }
+    for (const pl of planned.length ? [] : plines) {
       const line: Row = { sourceLineId: null };
       for (const f of def.lines) if (names.has(f.name) && pl[f.name] !== undefined) line[f.name] = pl[f.name];
       for (const f of def.lines) if (line[f.name] === undefined && f.default !== undefined) line[f.name] = f.default;
