@@ -12,6 +12,9 @@ import { DashboardPage } from './pages/DashboardPage';
 import { InboxPage } from './pages/flow/InboxPage';
 import { InboxReviewPage } from './pages/flow/InboxReviewPage';
 import { OrderFilePage } from './pages/flow/OrderFilePage';
+import { BuyerPoListPage } from './pages/buyerpo/BuyerPoListPage';
+import { BuyerPoPage } from './pages/buyerpo/BuyerPoPage';
+import { BuyerPoReviewPage } from './pages/buyerpo/BuyerPoReviewPage';
 import { OrderListPage } from './pages/flow/OrdersPage';
 import { TrackerPage } from './pages/flow/TrackerPage';
 import { VendorPosPage } from './pages/flow/VendorPosPage';
@@ -57,6 +60,9 @@ const router = createBrowserRouter([
       { path: '/shipments', element: <ShipmentsPage /> },
       { path: '/orders', element: <OrderListPage /> },
       { path: '/orders/:id', element: <OrderFilePage /> },
+      { path: '/buyer-pos', element: <BuyerPoListPage /> },
+      { path: '/buyer-pos/review/:intakeId', element: <BuyerPoReviewPage /> },
+      { path: '/buyer-pos/:id', element: <BuyerPoPage /> },
       { path: '/inbox', element: <InboxPage /> },
       { path: '/inbox/:id', element: <InboxReviewPage /> },
       { path: '/tracker', element: <TrackerPage /> },

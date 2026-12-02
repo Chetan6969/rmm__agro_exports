@@ -54,7 +54,8 @@ function DocumentList({ def }: { def: DocDef }) {
   }, [debounced, status, setParams]);
   useEffect(() => grid.current?.focus(), []);
 
-  const listParams = { search: debounced, status: status || undefined, page, pageSize: 50 };
+  // buyer POs have their own section (Planning → Buyer POs); this list is our proforma invoices
+  const listParams = { search: debounced, status: status || undefined, page, pageSize: 50, source: def.key === 'proformaInvoices' ? 'pi' : undefined };
   const q = useQuery({
     queryKey: ['documents', def.key, listParams],
     queryFn: () => api.get<ListResult<Row>>(`/documents/${def.key}${qs(listParams)}`),

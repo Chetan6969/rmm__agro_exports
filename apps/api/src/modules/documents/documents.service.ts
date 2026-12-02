@@ -612,6 +612,8 @@ export interface DocListQuery {
   pageSize?: number;
   /** Only documents generated against this parent id. */
   parent?: string;
+  /** Orders only: 'pi' = our proforma invoices, 'po' = buyer POs. */
+  source?: string;
 }
 
 export async function listDocuments(tx: Tx, ctx: RequestContext, key: string, q: DocListQuery, action: Action = 'view') {
@@ -621,6 +623,8 @@ export async function listDocuments(tx: Tx, ctx: RequestContext, key: string, q:
   const conds: SQL[] = [isNull(h.deletedAt)];
   if (q.status && def.statuses.includes(q.status)) conds.push(eq(h.status, q.status));
   if (q.parent && def.parent && isUuid(q.parent)) conds.push(eq(h[def.parent.field], q.parent));
+  if (def.key === 'proformaInvoices' && q.source === 'pi') conds.push(eq(h.orderSource, 'Our PI'));
+  if (def.key === 'proformaInvoices' && q.source === 'po') conds.push(ne(h.orderSource, 'Our PI'));
   const term = q.search?.trim();
   if (term) {
     const like = `%${term.replace(/[%_\\]/g, '\\$&')}%`;

@@ -239,6 +239,13 @@
       "when": 1796125390059,
       "tag": "0033_drop_said_to_contain",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796194610376,
+      "tag": "0034_buyer_po_lc",
+      "breakpoints": true
     }
   ]
 }

@@ -87,6 +87,22 @@ const buyerRefs: FieldDef[] = [
   { name: 'lcDate', label: 'LC date', type: 'date' },
 ];
 
+/** Letter of credit (MT700) on an order: what the invoice, the lots and the document checklist must follow. */
+const lcDetails: FieldDef[] = [
+  { name: 'lcIssuingBank', label: 'LC issuing bank', type: 'text', maxLength: 160, section: 'Letter of credit' },
+  { name: 'lcAmount', label: 'LC amount', type: 'decimal', precision: 15, scale: 2 },
+  { name: 'lcTolerancePct', label: 'LC tolerance ± %', type: 'decimal', precision: 5, scale: 2, help: 'Field 39A, e.g. 02/02 = ±2%' },
+  { name: 'lcExpiryDate', label: 'LC expiry date', type: 'date' },
+  { name: 'lcLatestShipmentDate', label: 'Latest shipment date', type: 'date' },
+  { name: 'lcPartialShipments', label: 'Partial shipments', type: 'text', maxLength: 32 },
+  { name: 'lcTranshipment', label: 'Transhipment', type: 'text', maxLength: 32 },
+  { name: 'lcPortOfLoading', label: 'LC port of loading', type: 'text', maxLength: 160 },
+  { name: 'lcPortOfDischarge', label: 'LC port of discharge', type: 'text', maxLength: 255 },
+  { name: 'lcGoodsDescription', label: 'LC description of goods (45A)', type: 'textarea', span: 3 },
+  { name: 'lcDocumentsRequired', label: 'LC documents required (46A)', type: 'textarea', span: 3 },
+  { name: 'lcConditions', label: 'LC additional conditions (47A)', type: 'textarea', span: 3 },
+];
+
 const commercial: FieldDef[] = [
   { name: 'incoterm', label: 'Incoterm', type: 'select', options: INCOTERMS, required: true, default: 'FOB', list: true, section: 'Commercial terms' },
   { name: 'currencyId', label: 'Currency', type: 'ref', ref: 'currencies', required: true, list: true, noFreeText: true },
@@ -227,8 +243,8 @@ const productionFlags: FieldDef[] = [
 export const DOC_LIST: DocDef[] = [
   {
     key: 'proformaInvoices',
-    label: 'Order / PI',
-    plural: 'Orders & PIs',
+    label: 'Proforma invoice',
+    plural: 'Proforma invoices',
     short: 'PI',
     table: 'proforma_invoices',
     linesTable: 'proforma_invoice_lines',
@@ -254,6 +270,11 @@ export const DOC_LIST: DocDef[] = [
       },
       ...parties(true),
       ...buyerRefs,
+      { name: 'deliveryDate', label: 'Delivery date (buyer PO)', type: 'date', help: 'The delivery date written on the buyer PO' },
+      { name: 'ourPiRef', label: 'Our PI quoted in the PO', type: 'text', maxLength: 128, help: 'e.g. "PI-PF/MF/1811-1 Date: 18.11.2026"' },
+      { name: 'packagingSuppliersNote', label: 'Packaging suppliers named by the buyer', type: 'text', maxLength: 255, help: 'e.g. "Jute bags: GK Impex; seal: JIO Seals"' },
+      { name: 'planPct', label: 'Plan % of the order', type: 'decimal', precision: 6, scale: 2, default: 98, help: 'Planning ships this % of each PO line (98 = the LC tolerance of −2%)' },
+      ...lcDetails,
       ...commercial,
       { name: 'deliveryTimeline', label: 'Delivery / shipment period', type: 'text', maxLength: 255 },
       ...shippingRoute,

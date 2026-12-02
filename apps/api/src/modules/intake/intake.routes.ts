@@ -18,7 +18,7 @@ const MOD = 'sales.intake';
 
 const confirmSchema = z.object({
   kind: z.enum(INTAKE_KINDS.map((k) => k.key) as [string, ...string[]]),
-  fields: z.record(z.string(), z.string().max(2000).nullable()),
+  fields: z.record(z.string(), z.string().max(20000).nullable()),
   orderId: z.uuid().nullable().optional(),
   shipmentId: z.uuid().nullable().optional(),
   order: z.record(z.string(), z.unknown()).optional(),

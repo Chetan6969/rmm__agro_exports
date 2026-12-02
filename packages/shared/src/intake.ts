@@ -57,6 +57,8 @@ export const INTAKE_KINDS: IntakeKind[] = [
       f('cropYear', 'Crop year'),
       f('brand', 'Brand'),
       f('packagingSuppliers', 'Packaging suppliers named in the PO'),
+      f('blend', 'Blend'),
+      f('ourPiRef', 'Our PI quoted in the PO'),
       f('totalQuantityMt', 'Total quantity (MT)', 'number'),
       f('totalAmount', 'Total amount', 'money'),
     ],
@@ -77,7 +79,25 @@ export const INTAKE_KINDS: IntakeKind[] = [
     title: [/letter\s+of\s+credit/i, /documentary\s+credit/i, /\bMT\s?700\b/i, /\bLC\s+(no|number)/i],
     words: [/issuing\s+bank/i, /beneficiary/i, /applicant/i, /expiry/i, /latest\s+(date\s+of\s+)?shipment/i, /:\s?20\s?:/],
     file: /\b(lc|letter of credit)\b/i,
-    fields: [f('lcNumber', 'LC no.'), f('lcDate', 'LC date', 'date'), f('expiryDate', 'Expiry date', 'date'), f('latestShipment', 'Latest shipment', 'date'), f('amount', 'LC amount', 'money'), f('currency', 'Currency', 'currency'), f('issuingBank', 'Issuing bank'), f('buyerPoRef', "Buyer's PO / contract no.")],
+    fields: [
+      f('lcNumber', 'LC no.'),
+      f('lcDate', 'LC date', 'date'),
+      f('expiryDate', 'Expiry date', 'date'),
+      f('latestShipment', 'Latest shipment', 'date'),
+      f('amount', 'LC amount', 'money'),
+      f('currency', 'Currency', 'currency'),
+      f('tolerancePct', 'Tolerance ± %', 'number'),
+      f('issuingBank', 'Issuing bank'),
+      f('applicant', 'Applicant'),
+      f('buyerPoRef', "Buyer's PO / contract no."),
+      f('partialShipments', 'Partial shipments'),
+      f('transhipment', 'Transhipment'),
+      f('portOfLoading', 'Port of loading'),
+      f('portOfDischarge', 'Port of discharge'),
+      f('goodsDescription', 'Description of goods (45A)'),
+      f('documentsRequired', 'Documents required (46A)'),
+      f('conditions', 'Additional conditions (47A)'),
+    ],
   },
   {
     key: 'booking',
@@ -432,6 +452,64 @@ const MONEY_RX = /\d[\d,.' ]*\d|\d/;
 const TOTAL_RX = /\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?(?![\d,])|\d{1,3}(?:\.\d{3}){2,}(?:,\d{2})?|\d{1,3}(?:\.\d{3})+,\d{2}|(?<![\d,.])\d{4,9}(?:\.\d{1,2})?(?![\d,.])/;
 const DATE_SKIP = /\b(delivery|expiry|validity|valid\s+till|shipment|LUT|ARN|order\s+no|contract\s+no|L\.?C\.?\s+no|or\s+issue)\b/i;
 
+/** Bank names of the BIC prefixes seen on our LCs. */
+const BANK_BIC: Record<string, string> = { NCBK: 'The Saudi National Bank (SNB)', RJHI: 'Al Rajhi Bank', SABB: 'Saudi Awwal Bank (SAB)', RIBL: 'Riyad Bank', BSFR: 'Banque Saudi Fransi', ARNB: 'Arab National Bank', ALBI: 'Bank Albilad', PUNB: 'Punjab National Bank' };
+
+/**
+ * The quantity lines of an LC's description of goods (45A), e.g.
+ *   PACKING: 40KGS DOUBLE JUTE BAG / QUANTITY / DESTINATION: JEDDAH PORT: 200.00 M.T. / PRICE USD / PMT FOB INDIA: USD 1060.00
+ */
+export function lcLines(goods: string): ExtractedLine[] {
+  const out: ExtractedLine[] = [];
+  const flat = goods.replace(/\s+/g, ' ');
+  const rx = /PACKING\s*:\s*(.+?)\s*QUANTITY\s*\/\s*DESTINATION\s*:\s*(.+?)\s*:\s*([\d,]+(?:\.\d+)?)\s*M\.?\s?T\.?S?\b(?:.*?PRICE[^:]*:\s*(?:[A-Z]{3})?\s*([\d,]+(?:\.\d+)?))?/gi;
+  for (const m of flat.matchAll(rx)) {
+    const packing = m[1].replace(/\.\s*$/, '').trim();
+    const qty = parseAmount(m[3]);
+    const rate = m[4] ? parseAmount(m[4]) : null;
+    out.push({
+      description: packing,
+      buyerItemCode: null,
+      packKg: packKg(packing),
+      packing,
+      port: m[2].replace(/\bPORT\b/i, '').trim(),
+      quantityMt: qty,
+      rate,
+      amount: qty && rate ? String(Math.round(Number(qty) * Number(rate) * 100) / 100) : null,
+      dispatchBy: null,
+    });
+  }
+  return out;
+}
+
+/** First capture group of a pattern, with the matched text as evidence. */
+function grab(text: string, rx: RegExp): { value: string; evidence: string } | null {
+  const m = rx.exec(text);
+  return m?.[1]?.trim() ? { value: m[1].trim(), evidence: m[0].replace(/\s+/g, ' ').trim() } : null;
+}
+
+/** A SWIFT MT700 field's text: from ":45A:" up to the next ":NNx:" tag (page headers removed). */
+export function mt700Field(text: string, tag: string): string | null {
+  const clean = text
+    .replace(/=== page break ===/g, '\n')
+    .replace(/^\s*\d{1,2}\/\d{1,2}\/\d{2}\s*$/gm, '')
+    .replace(/^\s*\d{1,2}:\d{2}\s*[AP]M\s*$/gim, '')
+    .replace(/^\s*Page\s+\d+\s+of\s+\d+\s*$/gim, '')
+    .replace(/^\s*Print\s*:\s*$/gim, '')
+    .replace(/^\s*\/\/NEWP\s*$/gm, '');
+  // a long field continues in the next message of the sequence (47A of 1/2 goes on in 2/2): join them all
+  const parts = [...clean.matchAll(new RegExp(`:${tag}:[^\\n]*\\n([\\s\\S]*?)(?=\\n\\s*:\\d{2}[A-Z]?:|\\n\\s*-\\}|$)`, 'g'))].map((m) =>
+    m[1]
+      .split('\n')
+      .map((l) => l.replace(/\s+$/, ''))
+      .filter((l) => l.trim() && l.trim() !== '.')
+      .join('\n')
+      .trim(),
+  );
+  const v = parts.filter(Boolean).join('\n');
+  return v || null;
+}
+
 function put(out: Record<string, Extracted>, key: string, hit: { value: string; evidence: string } | null, confidence: number, type: IntakeFieldType = 'text') {
   if (!hit || out[key]) return;
   let value: string | null = hit.value;
@@ -606,6 +684,12 @@ function namedPort(text: string, rx: RegExp) {
 const RULES: Record<string, Rule> = {
   buyer_po: (t, o) => {
     put(o, 'buyerPoRef', valueAfter(t, /\b(PO\s*(No|Number|#)|Purchase\s+Order\s+(No|Number)|Contract\s+(No|Number)|Ct\.?\s*No\.?)\b/i, REF_RX), 0.85);
+    // SAP-style POs (Mayar): the "P.O Date" box is empty; the date sits under "computer generated PO … Date"
+    put(o, 'poDate', grab(t, /computer\s+generated[\s\S]{0,160}?\bDate\b\s*[:\n ]\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})/i), 0.85, 'date');
+    put(o, 'ourPiRef', grab(t, /\bPI\s*No\.?\s*[:.]?\s*([A-Z0-9][A-Z0-9/\-.]{3,40}(?:\s+Date\s*[:.]?\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4})?)/i), 0.85);
+    put(o, 'blend', grab(t, /\bBlend\s*[:.]?\s*([^\n]{3,60})/i), 0.8);
+    // the Mayar logo is a picture: know their PO by its name, mail domain, or the Walimah items sent to their DCs
+    if (/\bMayar\b/i.test(t) || /@mayar\.com/i.test(t) || (/\bWalimah\b/i.test(t) && /\bDC\s*-?\s*(Riyadh|Jeddah|Dammam)\b/i.test(t))) put(o, 'buyerName', { value: 'MAYAR FOODS CO.', evidence: 'Mayar (Walimah to DC Riyadh / Dammam / Jeddah)' }, 0.8);
     put(o, 'poDate', valueAfter(t, /\b(P\.?O\.?\s*Date|Order\s+Date|Contract\s+Date|Date\s+of\s+contract)\b/i, DATE_RX, /\bdelivery\b/i), 0.75, 'date');
     put(o, 'poDate', valueAfter(t, /\b(Dated?)\b/i, DATE_RX, DATE_SKIP), 0.5, 'date');
     put(o, 'deliveryDate', valueAfter(t, /\b(Delivery\s+Date|Shipment\s+(period|date)|Latest\s+shipment)\b/i, DATE_RX), 0.7, 'date');
@@ -637,6 +721,38 @@ const RULES: Record<string, Rule> = {
     put(o, 'latestShipment', valueAfter(t, /(:?\s?44C\s?:|latest\s+(date\s+of\s+)?shipment)/i, DATE_RX), 0.7, 'date');
     put(o, 'amount', valueAfter(t, /(:?\s?32B\s?:|amount|currency\s+code,?\s+amount)/i, /(?:[A-Z]{3}\s?)?\d[\d,.]+/), 0.65, 'money');
     put(o, 'issuingBank', valueAfter(t, /(issuing\s+bank|:?\s?52A\s?:)/i, /[A-Z][A-Za-z ,.&()-]{3,60}/), 0.5);
+    // MT700 sent by the issuing bank: "{1:F01NCBKSAJEXXXX…" — its BIC names the bank
+    const bic = /\{1:F01([A-Z]{6}[A-Z0-9]{2})/.exec(t);
+    if (bic) put(o, 'issuingBank', { value: BANK_BIC[bic[1].slice(0, 4)] ?? bic[1], evidence: bic[0] }, 0.7);
+    const field = (key: string, tag: string, confidence = 0.85) => {
+      const v = mt700Field(t, tag);
+      if (v) put(o, key, { value: v, evidence: `:${tag}: ${v.slice(0, 120)}` }, confidence);
+    };
+    const tol = /:39A:[^\n]*\n\s*(\d{1,2})\s*\/\s*(\d{1,2})/.exec(t);
+    if (tol) put(o, 'tolerancePct', { value: String(Math.max(Number(tol[1]), Number(tol[2]))), evidence: tol[0].replace(/\s+/g, ' ') }, 0.9, 'number');
+    const amt = /:32B:[^\n]*\n\s*([A-Z]{3})\s*([\d,.]+)/.exec(t);
+    if (amt) {
+      put(o, 'currency', { value: amt[1], evidence: amt[0].replace(/\s+/g, ' ') }, 0.9);
+      o.amount = { value: parseAmount(amt[2].replace(/,$/, '')) ?? amt[2], confidence: 0.9, evidence: amt[0].replace(/\s+/g, ' '), source: 'rule' };
+    }
+    const d6 = (tag: string) => {
+      const m = new RegExp(`:${tag}:[^\\n]*\\n\\s*(\\d{2})(\\d{2})(\\d{2})`).exec(t);
+      return m ? { value: `20${m[1]}-${m[2]}-${m[3]}`, evidence: m[0].replace(/\s+/g, ' ') } : null;
+    };
+    for (const [key, tag] of [['lcDate', '31C'], ['expiryDate', '31D'], ['latestShipment', '44C']] as const) {
+      const hit = d6(tag);
+      if (hit) o[key] = { value: hit.value, confidence: 0.95, evidence: hit.evidence, source: 'rule' };
+    }
+    field('applicant', '50', 0.8);
+    field('partialShipments', '43P', 0.9);
+    field('transhipment', '43T', 0.9);
+    field('portOfLoading', '44E', 0.9);
+    field('portOfDischarge', '44F', 0.9);
+    field('goodsDescription', '45A', 0.9);
+    field('documentsRequired', '46A', 0.9);
+    field('conditions', '47A', 0.9);
+    const po = /PURCHASE\s+ORDER\s+(?:NO\.?|NUMBER)?\s*[:.]?\s*\(?\s*(\d{6,12})/i.exec(t);
+    if (po) put(o, 'buyerPoRef', { value: po[1], evidence: po[0].replace(/\s+/g, ' ') }, 0.85);
   },
   booking: (t, o) => {
     put(o, 'bookingNo', valueAfter(t, /\b(booking\s+(no|number|ref(erence)?)|BKG\s*(no)?)\b/i, /[A-Z0-9]{6,20}/i), 0.8);
@@ -865,8 +981,8 @@ export function extract(text: string, kindKey: string, templates: LayoutTemplate
   // keep only fields this kind shows (plus the matching references)
   const keep = new Set([...kind.fields.map((x) => x.key), 'invoiceNumber', 'buyerPoRef', 'batchNo', 'lcNumber']);
   for (const k of Object.keys(fields)) if (!keep.has(k)) delete fields[k];
-  // item lines, split by the PO's delivery schedule (pack × city × month) when it has one
-  const items = kind.action === 'order' ? applySchedule(extractLines(text), parseDeliverySchedule(text)) : [];
+  // item lines, split by the PO's delivery schedule (pack × city × month) when it has one; an LC lists packing × port × MT × price
+  const items = kind.action === 'order' ? applySchedule(extractLines(text), parseDeliverySchedule(text)) : kind.key === 'lc' ? lcLines(mt700Field(text, '45A') ?? '') : [];
   const result: ExtractionResult = { fields, lines: items, refs: findRefs(text) };
   const lineAmount = result.lines.reduce((s, l) => s + Number(l.amount ?? 0), 0);
   if (lineAmount > 0 && (!fields.totalAmount || fields.totalAmount.source === 'rule')) {

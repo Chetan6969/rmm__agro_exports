@@ -17,6 +17,7 @@ import {
   matchSupplier,
   PURCHASE_CATEGORY_KEYS,
   packKg,
+  parseAmount,
   type Extracted,
   type ExtractedLine,
   type LayoutTemplate,
@@ -446,6 +447,11 @@ export async function orderDraft(tx: Tx, ctx: RequestContext, item: Item) {
   h.specCropYear = blank(f.cropYear);
   h.brand = blank(f.brand);
   h.lcNumber = blank(f.lcNumber);
+  h.deliveryDate = dateOrNull(f.deliveryDate);
+  h.blend = blank(f.blend);
+  h.ourPiRef = blank(f.ourPiRef);
+  h.packagingSuppliersNote = blank(f.packagingSuppliers);
+  h.planPct = h.planPct ?? 98;
   ref('buyerId', s.buyer, f.buyerName);
   ref('portOfLoadingId', s.portOfLoading, f.portOfLoading);
   ref('portOfDischargeId', s.portOfDischarge, f.portOfDischarge);
@@ -528,9 +534,31 @@ export async function confirmItem(tx: Tx, ctx: RequestContext, item: Item, body:
       if (!body.orderId) throw badRequest('Choose the order this LC belongs to', { fields: { orderId: 'Required' } });
       const [before] = (await tx.select().from(pi).where(and(eq(pi.id, body.orderId), isNull(pi.deletedAt)))) as Row[];
       if (!before) throw notFound('Order not found');
+      const num = (x: string | null | undefined) => {
+        const n = blank(x) ? parseAmount(String(x)) : null;
+        return n && Number.isFinite(Number(n)) ? n : null;
+      };
       await tx
         .update(pi)
-        .set({ lcNumber: blank(v.lcNumber) ?? before.lcNumber, lcDate: dateOrNull(v.lcDate) ?? before.lcDate, version: sql`${pi.version} + 1`, updatedAt: new Date(), updatedBy: ctx.userId })
+        .set({
+          lcNumber: blank(v.lcNumber) ?? before.lcNumber,
+          lcDate: dateOrNull(v.lcDate) ?? before.lcDate,
+          lcIssuingBank: blank(v.issuingBank) ?? before.lcIssuingBank,
+          lcAmount: num(v.amount) ?? before.lcAmount,
+          lcTolerancePct: num(v.tolerancePct) ?? before.lcTolerancePct,
+          lcExpiryDate: dateOrNull(v.expiryDate) ?? before.lcExpiryDate,
+          lcLatestShipmentDate: dateOrNull(v.latestShipment) ?? before.lcLatestShipmentDate,
+          lcPartialShipments: blank(v.partialShipments) ?? before.lcPartialShipments,
+          lcTranshipment: blank(v.transhipment) ?? before.lcTranshipment,
+          lcPortOfLoading: blank(v.portOfLoading) ?? before.lcPortOfLoading,
+          lcPortOfDischarge: blank(v.portOfDischarge) ?? before.lcPortOfDischarge,
+          lcGoodsDescription: blank(v.goodsDescription) ?? before.lcGoodsDescription,
+          lcDocumentsRequired: blank(v.documentsRequired) ?? before.lcDocumentsRequired,
+          lcConditions: blank(v.conditions) ?? before.lcConditions,
+          version: sql`${pi.version} + 1`,
+          updatedAt: new Date(),
+          updatedBy: ctx.userId,
+        })
         .where(eq(pi.id, body.orderId));
       await audit(tx, ctx, { entity: 'proformaInvoices', recordId: body.orderId, action: 'update', meta: { from: 'inbox', lcNumber: v.lcNumber, inboxItem: item.id } });
       result = `order:${body.orderId}`;
