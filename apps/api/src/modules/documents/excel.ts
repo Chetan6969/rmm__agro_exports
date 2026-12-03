@@ -1,17 +1,17 @@
 /**
- * Commercial invoice as an Excel workbook: a "Commercial invoice" sheet and a "Packing list" sheet with
- * the same details as the printed PDFs (same data loader, same rules for what is shown). Quantities,
- * rates, amounts, bags and weights are real numbers, so the sheet can be totalled or re-used.
+ * Commercial invoice and packing list as formatted Excel sheets (A4, print-ready): a title bar, two-column
+ * boxes like the printed PDF (exporter | invoice details, consignee | buyer, ...), a bordered goods table
+ * with totals, the value summary, amount in words, signature and terms. Same data loader and the same
+ * show / hide rules as the PDFs; bags, weights, rates and amounts stay real numbers.
  */
-import { formatAmount, isBreakBulk, round, sealColumnTitle, valueTerm } from '@rmm/shared';
-import * as XLSX from 'xlsx';
+import { isBreakBulk, sealColumnTitle, valueTerm } from '@rmm/shared';
 import type { Tx } from '../../db/client.js';
 import type { RequestContext } from '../../core/context.js';
 import { badRequest } from '../../core/errors.js';
 import { formatDate, groupLines, loadPrintData, lutRow, productTexts, saidToContain, type Party, type PrintData } from './pdf.js';
+import { StyledBook, type CellStyle, type Edge, type StyledSheet, type Value } from './xlsx-styled.js';
 
 type Row = Record<string, unknown>;
-type Cell = string | number | null;
 
 const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 const num = (v: unknown): number | null => {
@@ -19,279 +19,484 @@ const num = (v: unknown): number | null => {
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 };
+const sum = (rows: Row[], k: string, dp: number): number | null => {
+  if (rows.every((r) => num(r[k]) === null)) return null;
+  const f = 10 ** dp;
+  return Math.round(rows.reduce((a, r) => a + (num(r[k]) ?? 0) * f, 0)) / f;
+};
 
-const COLS = 6; // A S.No · B description · C bags · D net MT · E rate · F amount
+const BLUE = '#13529C';
+const BAND = '#E8EEF7';
+const SOFT = '#F5F8FC';
+const LINE = '#8C9BB0';
+const GRAY = '#4B5563';
+const WHITE = '#FFFFFF';
 const MT = '#,##0.000';
 const MONEY = '#,##0.00';
 const COUNT = '#,##0';
 
-/** Builds one sheet row by row; text that should span the width is merged across the columns. */
-class Sheet {
-  rows: Cell[][] = [];
-  merges: XLSX.Range[] = [];
-  formats = new Map<string, string>(); // "r,c" → number format
+/** 8 columns (A–H): the left half is A–D, the right half E–H. */
+const WIDTHS = [5, 25, 12, 14, 18, 13, 13, 16];
+const L = { c1: 0, c2: 3, label: 1 }; // label A:B, value C:D
+const R = { c1: 4, c2: 7, label: 4 }; // label E, value F:H
 
-  private push(cells: Cell[], formats: (string | undefined)[] = []): number {
-    const r = this.rows.length;
-    this.rows.push(cells);
-    formats.forEach((f, c) => f && this.formats.set(`${r},${c}`, f));
-    return r;
+type Entry = { text: string; bold?: boolean; italic?: boolean } | { k: string; v: Value; fmt?: string; bold?: boolean } | null;
+interface Col {
+  c1: number;
+  c2: number;
+  title: string;
+  h?: 'left' | 'center' | 'right';
+  fmt?: string;
+}
+
+class Layout {
+  r = 0;
+  constructor(readonly s: StyledSheet) {}
+
+  gap(pt = 7) {
+    this.s.height(this.r, pt);
+    this.r++;
   }
-  blank() {
-    this.push([]);
-  }
-  /** Text across the whole width (a title, a heading, an address line). */
-  wide(text: unknown) {
-    const r = this.push([str(text)]);
-    this.merges.push({ s: { r, c: 0 }, e: { r, c: COLS - 1 } });
-  }
-  heading(text: string) {
-    this.blank();
-    this.wide(text.toUpperCase());
-  }
-  /** "Label | value" with the value across the rest of the row; empty values are skipped. */
-  kv(rows: [string, unknown][]) {
-    for (const [k, v] of rows) {
-      const val = str(v).trim();
-      if (!val) continue;
-      const r = this.push([null, k, val]);
-      this.merges.push({ s: { r, c: 2 }, e: { r, c: COLS - 1 } });
+
+  title(text: string, draft: boolean) {
+    this.s.put(this.r, 0, 7, text, { bold: true, size: 16, color: WHITE, fill: BLUE, h: 'center', v: 'center' });
+    this.s.height(this.r, 30);
+    this.r++;
+    if (draft) {
+      this.s.put(this.r, 0, 7, 'DRAFT  ·  not the final invoice', { bold: true, color: '#B91C1C', h: 'center', v: 'center' });
+      this.r++;
     }
-  }
-  party(title: string, p: Party | null) {
-    if (!p) return;
-    this.heading(title);
-    this.wide(p.name);
-    for (const l of p.lines) this.wide(l);
-  }
-  /** A goods / totals row with number formats per column. */
-  cells(cells: Cell[], formats: (string | undefined)[] = []) {
-    this.push(cells, formats);
+    this.gap();
   }
 
-  toWorksheet(widths: number[]): XLSX.WorkSheet {
-    const ws = XLSX.utils.aoa_to_sheet(this.rows);
-    for (const [key, z] of this.formats) {
-      const [r, c] = key.split(',').map(Number);
-      const cell = ws[XLSX.utils.encode_cell({ r, c })];
-      if (cell && cell.t === 'n') cell.z = z;
+  /** A section heading bar across c1..c2 on the current row. */
+  band(text: string, c1 = 0, c2 = 7) {
+    this.s.put(this.r, c1, c2, text.toUpperCase(), { bold: true, size: 9, color: BLUE, fill: BAND, v: 'center', border: { l: 'thin', r: 'thin', t: 'thin', b: 'thin', color: LINE } });
+  }
+
+  private entry(side: typeof L, e: Entry, last: boolean) {
+    const border = { l: 'thin' as Edge, r: 'thin' as Edge, b: last ? ('thin' as Edge) : undefined, color: LINE };
+    if (!e) return this.s.put(this.r, side.c1, side.c2, null, { border });
+    if ('text' in e) return this.s.put(this.r, side.c1, side.c2, e.text, { wrap: true, bold: e.bold, italic: e.italic, size: e.bold ? 10 : undefined, border });
+    this.s.put(this.r, side.c1, side.label, e.k, { color: GRAY, wrap: true, border: { l: 'thin', b: border.b, color: LINE } });
+    const numeric = typeof e.v === 'number';
+    this.s.put(this.r, side.label + 1, side.c2, e.v, { bold: e.bold, wrap: !numeric, numFmt: e.fmt, h: 'left', border: { r: 'thin', b: border.b, color: LINE } });
+  }
+
+  /** Two boxes side by side, each with a heading bar; a box with no title still draws its bar. */
+  twoUp(left: { title: string; entries: Entry[] }, right: { title: string; entries: Entry[] }) {
+    const clean = (es: Entry[]) => es.filter((e) => e === null || ('text' in e ? e.text.trim() !== '' : str(e.v).trim() !== ''));
+    const a = clean(left.entries);
+    const b = clean(right.entries);
+    const n = Math.max(1, a.length, b.length);
+    this.band(left.title, L.c1, L.c2);
+    this.band(right.title, R.c1, R.c2);
+    this.s.height(this.r, 17);
+    this.r++;
+    for (let i = 0; i < n; i++) {
+      this.entry(L, a[i] ?? null, i === n - 1);
+      this.entry(R, b[i] ?? null, i === n - 1);
+      this.r++;
     }
-    ws['!merges'] = this.merges;
-    ws['!cols'] = widths.map((wch) => ({ wch }));
-    return ws;
+    this.gap();
+  }
+
+  head(cols: Col[]) {
+    for (const c of cols) this.s.put(this.r, c.c1, c.c2, c.title, { bold: true, color: WHITE, fill: BLUE, h: 'center', v: 'center', wrap: true, border: { l: 'thin', r: 'thin', t: 'thin', b: 'thin', color: BLUE } });
+    this.s.height(this.r, 26);
+    this.r++;
+  }
+
+  /** Bold TOTAL row: the label across columns 0..labelTo, then the figures of the columns after it. */
+  total(cols: Col[], labelTo: number, label: string, values: Value[]) {
+    const style: CellStyle = { bold: true, fill: BAND };
+    const border = { l: 'thin' as Edge, r: 'thin' as Edge, t: 'medium' as Edge, b: 'medium' as Edge, color: LINE };
+    this.s.put(this.r, 0, labelTo, label, { ...style, h: 'right', v: 'center', border });
+    cols.forEach((c, i) => {
+      if (c.c1 <= labelTo) return;
+      const v = values[i];
+      this.s.put(this.r, c.c1, c.c2, v ?? null, { ...style, h: c.h ?? 'right', numFmt: c.fmt, v: 'center', border });
+    });
+    this.s.height(this.r, 18);
+    this.r++;
+  }
+
+  /** One table row; `cell` styles override per column (bold product names, grey descriptions). */
+  row(cols: Col[], values: Value[], opts: { style?: CellStyle; cell?: (CellStyle | undefined)[]; top?: Edge; bottom?: Edge } = {}) {
+    cols.forEach((c, i) => {
+      const v = values[i];
+      const style: CellStyle = {
+        h: c.h ?? (typeof v === 'number' ? 'right' : 'left'),
+        numFmt: c.fmt,
+        wrap: typeof v === 'string',
+        ...opts.style,
+        ...opts.cell?.[i],
+        border: { l: 'thin', r: 'thin', t: opts.top, b: opts.bottom, color: LINE },
+      };
+      this.s.put(this.r, c.c1, c.c2, v ?? null, style);
+    });
+    this.r++;
   }
 }
 
-function exporter(s: Sheet, data: PrintData, title: string) {
-  s.heading(title);
-  s.wide(str(data.company.legalName) || str(data.company.name));
-  for (const l of data.companyLines) s.wide(l);
+const partyEntries = (p: Party | null): Entry[] => (p ? [{ text: p.name, bold: true }, ...p.lines.map((text) => ({ text }))] : [{ text: '-' }]);
+
+function exporterEntries(data: PrintData): Entry[] {
+  const c = data.company;
+  return [
+    { text: str(c.legalName) || str(c.name), bold: true },
+    ...data.companyLines.map((text) => ({ text })),
+    { text: [c.phone ? `Tel: ${str(c.phone)}` : '', c.email ? `Email: ${str(c.email)}` : ''].filter(Boolean).join('   ') },
+    { text: [c.gstin ? `GSTIN: ${str(c.gstin)}` : '', c.iec ? `IEC: ${str(c.iec)}` : ''].filter(Boolean).join('   ') },
+  ];
 }
 
-function bank(s: Sheet, b: Row | null) {
-  s.heading('Bank details (for remittance)');
-  if (!b) return s.kv([['Bank', '-']]);
-  if (b.freeText) return s.kv([['Bank', b.freeText]]);
-  s.kv([
-    ['Beneficiary', b.accountName],
-    ['Bank', [b.bankName, b.branch].filter(Boolean).join(', ')],
-    ['Account no.', b.accountNumber],
-    ['SWIFT', b.swiftCode],
-    ['IFSC / AD code', [b.ifsc, b.adCode].filter(Boolean).join(' / ')],
-    ['IBAN', b.iban],
-    ['Intermediary bank', b.intermediaryBank],
-  ]);
+function bankEntries(b: Row | null): Entry[] {
+  if (!b) return [{ k: 'Bank', v: '-' }];
+  if (b.freeText) return [{ k: 'Bank', v: str(b.freeText) }];
+  return [
+    { k: 'Beneficiary', v: str(b.accountName) },
+    { k: 'Bank', v: [b.bankName, b.branch].filter(Boolean).join(', ') },
+    { k: 'Account no.', v: str(b.accountNumber) },
+    { k: 'SWIFT', v: str(b.swiftCode) },
+    { k: 'IFSC / AD code', v: [b.ifsc, b.adCode].filter(Boolean).join(' / ') },
+    { k: 'IBAN', v: str(b.iban) },
+    { k: 'Intermediary bank', v: str(b.intermediaryBank) },
+  ];
 }
 
-/** Product heading rows (name, brand, description) then one numbered row per packing. */
-function goods(s: Sheet, data: PrintData, descriptions: Map<string, string>, amounts: boolean) {
-  const cur = data.currency.code;
-  s.blank();
-  s.cells(amounts ? ['S.No', 'Description of goods', 'Bags', 'Net (MT)', `Rate ${cur}/MT`, `Amount ${cur}`] : ['S.No', 'Description of goods', 'Bags', 'Net wt (MT)']);
+const kv = (rows: [string, unknown][]): Entry[] => rows.map(([k, v]) => ({ k, v: str(v) }));
+
+/** Goods grouped by product: a bold product heading, its description lines, then one numbered row per packing. */
+function goodsTable(x: Layout, data: PrintData, descriptions: Map<string, string>, cols: Col[], figures: (l: Row) => Value[]) {
+  x.head(cols);
+  const descCol = 1;
+  const blanks = cols.map(() => null as Value);
   for (const group of groupLines(data.doc.lines)) {
     const main = group[0];
-    s.cells([null, str(main.productIdLabel)]);
-    if (str(main.brand).trim()) s.cells([null, `Brand: ${str(main.brand).trim()}`]);
-    for (const t of [descriptions.get(str(main.productId)), str(main.specifications), main.cropYear ? `Crop year: ${main.cropYear}` : '']) {
-      for (const line of str(t).split(/\r?\n/)) if (line.trim()) s.cells([null, line.trim()]);
+    const heading = [...blanks];
+    heading[descCol] = str(main.productIdLabel);
+    x.row(cols, heading, { cell: cols.map((_, i) => (i === descCol ? { bold: true, size: 10 } : undefined)) });
+    const notes = [str(main.brand).trim() ? `Brand: ${str(main.brand).trim()}` : '', descriptions.get(str(main.productId)) ?? '', str(main.specifications), main.cropYear ? `Crop year: ${main.cropYear}` : '']
+      .flatMap((t) => t.split(/\r?\n/))
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (notes.length) {
+      const n = [...blanks];
+      n[descCol] = notes.join('\n');
+      x.row(cols, n, { cell: cols.map((_, i) => (i === descCol ? { italic: true, color: GRAY } : undefined)) });
     }
     group.forEach((l, j) => {
-      const pack = [l.packingText ? `Packing: ${str(l.packingText)}` : l.packingTypeIdLabel ? `Packing: ${str(l.packingTypeIdLabel)}` : 'Packing', str(l.packingNote)].filter(Boolean).join(' · ');
-      const bags = num(l.noOfBags);
-      const row: Cell[] = [j + 1, pack, bags && bags > 0 ? bags : null, num(l.quantityMt)];
-      if (amounts) row.push(num(l.ratePerMt), num(l.amount));
-      s.cells(row, [undefined, undefined, COUNT, MT, MONEY, MONEY]);
+      const pack = [l.packingText ? `Packing: ${str(l.packingText)}` : l.packingTypeIdLabel ? `Packing: ${str(l.packingTypeIdLabel)}` : 'Packing', str(l.packingNote)].filter(Boolean).join('\n');
+      x.row(cols, [j + 1, pack, ...figures(l)], { cell: [{ h: 'center' }] });
     });
   }
 }
 
-function terms(s: Sheet, list: Row[]) {
+function signatureBox(x: Layout, data: PrintData, startRow: number) {
+  const s = x.s;
+  const co = str(data.company.legalName) || str(data.company.name);
+  s.put(startRow, R.c1, R.c2, `For ${co}`, { bold: true, h: 'center', wrap: true });
+  for (let i = 1; i <= 3; i++) s.height(startRow + i, 18); // room to sign and stamp
+  s.put(startRow + 4, R.c1, R.c2, str(data.company.signatoryName) || 'Authorised signatory', { bold: true, h: 'center', border: { t: 'thin', color: LINE } });
+  if (data.company.signatoryDesignation) s.put(startRow + 5, R.c1, R.c2, str(data.company.signatoryDesignation), { color: GRAY, h: 'center' });
+  return startRow + 6;
+}
+
+function terms(x: Layout, list: Row[]) {
   if (!list.length) return;
-  s.heading('Terms & conditions');
-  list.forEach((t, i) => s.wide(`${i + 1}. ${str(t.content)}`));
+  x.band('Terms & conditions');
+  x.r++;
+  list.forEach((t, i) => {
+    x.s.put(x.r, 0, 7, `${i + 1}. ${str(t.content)}`, { wrap: true });
+    x.r++;
+  });
 }
 
-function signatory(s: Sheet, data: PrintData) {
-  if (data.doc.showSignature === false) return;
-  s.blank();
-  s.wide(`For ${str(data.company.legalName) || str(data.company.name)}`);
-  s.wide([data.company.signatoryName, data.company.signatoryDesignation].filter(Boolean).join(', ') || 'Authorised signatory');
-}
-
-function invoiceSheet(data: PrintData, descriptions: Map<string, string>): XLSX.WorkSheet {
+function invoiceSheet(book: StyledBook, data: PrintData, descriptions: Map<string, string>) {
   const d = data.doc;
   const cur = data.currency.code;
   const on = (flag: string) => d[flag] !== false;
   const vessel = on('includeVessel');
-  const s = new Sheet();
-  s.wide(str(d.invoiceStage) === 'FINAL' ? 'COMMERCIAL INVOICE' : 'COMMERCIAL INVOICE (DRAFT)');
-  exporter(s, data, 'Shipper / exporter / manufacturer');
-  s.heading('Invoice details');
-  s.kv([
-    ['Invoice no.', d.documentNumber],
-    ['Date', formatDate(d.documentDate)],
-    ['IEC no.', data.company.iec],
-    ['Against order', d.productionOrderIdLabel || d.orderRefText],
-    ['Against PI', d.proformaInvoiceIdLabel || d.piRefText],
-    ["Buyer's order & date", [d.buyerPoRef, formatDate(d.poDate)].filter(Boolean).join(' / ')],
-    ...(on('includeLc') && d.lcNumber ? ([['LC no. & date', [d.lcNumber, formatDate(d.lcDate)].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
-    ...lutRow(d, data.company),
-    ['Currency', cur],
-  ]);
-  s.party('Consignee', data.parties.consignee ?? data.parties.buyer);
-  s.party('Buyer (if other than consignee)', data.parties.consignee ? data.parties.buyer : null);
-  s.party('Notify party', data.parties.notify);
-  bank(s, data.bank);
-  s.heading('Shipping details');
+  const x = new Layout(book.sheet('Commercial invoice', WIDTHS));
+  x.title('COMMERCIAL INVOICE', str(d.invoiceStage) !== 'FINAL');
+
+  x.twoUp(
+    { title: 'Shipper / exporter / manufacturer', entries: exporterEntries(data) },
+    {
+      title: 'Invoice details',
+      entries: kv([
+        ['Invoice no.', d.documentNumber],
+        ['Date', formatDate(d.documentDate)],
+        ['IEC no.', data.company.iec],
+        ['Against order', d.productionOrderIdLabel || d.orderRefText],
+        ['Against PI', d.proformaInvoiceIdLabel || d.piRefText],
+        ["Buyer's order & date", [d.buyerPoRef, formatDate(d.poDate)].filter(Boolean).join(' / ')],
+        ...(on('includeLc') && d.lcNumber ? ([['LC no. & date', [d.lcNumber, formatDate(d.lcDate)].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
+        ...lutRow(d, data.company),
+        ['Currency', cur],
+      ]),
+    },
+  );
+  x.twoUp(
+    { title: 'Consignee', entries: partyEntries(data.parties.consignee ?? data.parties.buyer) },
+    { title: 'Buyer (if other than consignee)', entries: data.parties.consignee && data.parties.buyer ? partyEntries(data.parties.buyer) : [{ text: 'Same as consignee', italic: true }] },
+  );
+  x.twoUp({ title: 'Notify party', entries: partyEntries(data.parties.notify) }, { title: 'Bank details (for remittance)', entries: bankEntries(data.bank) });
   const stc = saidToContain(d);
-  s.kv([
-    ['Country of origin', d.originCountryIdLabel],
-    ['Port of loading', d.portOfLoadingIdLabel],
-    ['Port of discharge', d.portOfDischargeIdLabel],
-    ['Destination country', d.destinationCountryIdLabel],
-    ['Pre-carriage by', d.preCarriageBy],
-    ['Place of pre-receipt', d.placeOfPreReceipt],
-    ...(vessel
-      ? ([
-          ['Place of receipt', d.placeOfReceipt],
-          ['Vessel / voyage', [d.vesselFlightName, d.voyageNumber].filter(Boolean).join(' / ')],
-        ] as [string, unknown][])
-      : []),
-    ['Terms of delivery', d.termsOf || d.incoterm],
-    ['Payment', d.paymentTerms || d.paymentTermIdLabel],
-    [isBreakBulk(d) ? 'Shipment' : 'Containers', stc],
-  ]);
+  x.twoUp(
+    {
+      title: 'Shipping details',
+      entries: kv([
+        ['Country of origin', d.originCountryIdLabel],
+        ['Port of loading', d.portOfLoadingIdLabel],
+        ['Port of discharge', d.portOfDischargeIdLabel],
+        ['Destination country', d.destinationCountryIdLabel],
+        ['Pre-carriage by', d.preCarriageBy],
+        ['Place of pre-receipt', d.placeOfPreReceipt],
+      ]),
+    },
+    {
+      title: '',
+      entries: kv([
+        ...(vessel
+          ? ([
+              ['Place of receipt', d.placeOfReceipt],
+              ['Vessel / voyage', [d.vesselFlightName, d.voyageNumber].filter(Boolean).join(' / ')],
+            ] as [string, unknown][])
+          : []),
+        ['Terms of delivery', d.termsOf || d.incoterm],
+        ['Payment', d.paymentTerms || d.paymentTermIdLabel],
+        [isBreakBulk(d) ? 'Shipment' : 'Containers', stc],
+      ]),
+    },
+  );
 
-  goods(s, data, descriptions, true);
-  s.blank();
-  const hs = [...new Set((d.lines as Row[]).map((l) => str(l.hsCode).trim()).filter(Boolean))];
-  if (hs.length) s.kv([['HS code', hs.join(', ')]]);
-  s.cells([null, 'Total bags', num(d.totalBags) ?? 0], [undefined, undefined, COUNT]);
-  s.cells([null, 'Total net weight (MT)', null, num(d.totalQuantityMt)], [undefined, undefined, undefined, MT]);
-  if (num(d.totalGrossWtMt)) s.cells([null, 'Total gross weight (MT)', null, num(d.totalGrossWtMt)], [undefined, undefined, undefined, MT]);
+  const cols: Col[] = [
+    { c1: 0, c2: 0, title: 'S.No', h: 'center' },
+    { c1: 1, c2: 3, title: 'Description of goods' },
+    { c1: 4, c2: 4, title: 'Bags', fmt: COUNT },
+    { c1: 5, c2: 5, title: 'Net (MT)', fmt: MT },
+    { c1: 6, c2: 6, title: `Rate ${cur}/MT`, fmt: MONEY },
+    { c1: 7, c2: 7, title: `Amount ${cur}`, fmt: MONEY },
+  ];
+  const lines = d.lines as Row[];
+  goodsTable(x, data, descriptions, cols, (l) => [num(l.noOfBags) || null, num(l.quantityMt), num(l.ratePerMt), num(l.amount)]);
+  x.total(cols, 3, 'TOTAL', [null, null, sum(lines, 'noOfBags', 0), sum(lines, 'quantityMt', 3), null, sum(lines, 'amount', 2)]);
+  x.gap();
 
-  // value summary: same rules as the printed invoice
+  // weights on the left, the value summary on the right (same rules as the printed invoice)
+  const hs = [...new Set(lines.map((l) => str(l.hsCode).trim()).filter(Boolean))];
+  const left: Entry[] = [
+    hs.length ? { k: 'HS code', v: hs.join(', '), bold: true } : null,
+    { k: 'Total bags', v: num(d.totalBags) ?? 0, fmt: COUNT, bold: true },
+    { k: 'Total net weight (MT)', v: num(d.totalQuantityMt), fmt: MT, bold: true },
+    num(d.totalGrossWtMt) ? { k: 'Total gross weight (MT)', v: num(d.totalGrossWtMt), fmt: MT, bold: true } : null,
+  ].filter(Boolean);
   const freight = d.showFreight !== false && Number(d.oceanFreightAmount) > 0;
   const insurance = d.showInsurance !== false && Number(d.insuranceAmount) > 0;
   const breakup = d.showValueSummary !== false && (freight || insurance);
-  const money = (label: string, v: unknown) => s.cells([null, label, null, null, null, num(v)], [undefined, undefined, undefined, undefined, undefined, MONEY]);
-  if (Number(d.discountAmount)) money('Discount allowed', -Number(d.discountAmount));
-  if (breakup && d.showFob !== false) money(`FOB value (${cur})`, d.fobAmount);
-  if (breakup && freight) money('Freight', d.oceanFreightAmount);
-  if (breakup && insurance) money('Insurance', d.insuranceAmount);
-  money(`Total ${valueTerm(d)} value (${cur})`, d.invoiceTotal);
+  const right: [string, number | null, boolean][] = [
+    ...(Number(d.discountAmount) ? ([['Discount allowed', -Number(d.discountAmount), false]] as [string, number, boolean][]) : []),
+    ...(breakup && d.showFob !== false ? ([[`FOB value (${cur})`, num(d.fobAmount), false]] as [string, number | null, boolean][]) : []),
+    ...(breakup && freight ? ([['Freight', num(d.oceanFreightAmount), false]] as [string, number | null, boolean][]) : []),
+    ...(breakup && insurance ? ([['Insurance', num(d.insuranceAmount), false]] as [string, number | null, boolean][]) : []),
+    [`Total ${valueTerm(d)} value (${cur})`, num(d.invoiceTotal), true],
+  ];
+  const n = Math.max(left.length, right.length);
+  x.band('Totals', L.c1, L.c2);
+  x.band('Value', R.c1, R.c2);
+  x.r++;
+  for (let i = 0; i < n; i++) {
+    const e = left[i];
+    const last = i === n - 1;
+    const lb = { l: 'thin' as Edge, b: last ? ('thin' as Edge) : undefined, color: LINE };
+    const rb = { r: 'thin' as Edge, b: last ? ('thin' as Edge) : undefined, color: LINE };
+    if (e && !('text' in e)) {
+      x.s.put(x.r, L.c1, L.label, e.k, { color: GRAY, border: lb });
+      x.s.put(x.r, L.label + 1, L.c2, e.v, { bold: true, numFmt: e.fmt, h: 'left', border: rb });
+    } else {
+      x.s.put(x.r, L.c1, L.label, null, { border: lb });
+      x.s.put(x.r, L.label + 1, L.c2, null, { border: rb });
+    }
+    const v = right[i - (n - right.length)]; // keep the total on the last row
+    if (v) {
+      const [label, amount, total] = v;
+      const fill = total ? BAND : undefined;
+      x.s.put(x.r, R.c1, 6, label, { bold: total, color: total ? BLUE : GRAY, h: 'right', fill, size: total ? 10.5 : undefined, border: { l: 'thin', b: last ? 'thin' : undefined, color: LINE } });
+      x.s.put(x.r, 7, 7, amount, { bold: total, numFmt: MONEY, h: 'right', fill, size: total ? 10.5 : undefined, border: { r: 'thin', b: last ? (total ? 'double' : 'thin') : undefined, color: LINE } });
+      if (total) x.s.height(x.r, 19);
+    } else {
+      x.s.put(x.r, R.c1, 6, null, { border: { l: 'thin', b: last ? 'thin' : undefined, color: LINE } });
+      x.s.put(x.r, 7, 7, null, { border: { r: 'thin', b: last ? 'thin' : undefined, color: LINE } });
+    }
+    x.r++;
+  }
+  x.gap();
+
   if (d.amountInWords) {
-    s.blank();
-    s.wide(`AMOUNT IN WORDS: ${str(d.amountInWords)}`);
+    x.s.put(x.r, 0, 1, 'Amount in words', { bold: true, fill: SOFT, v: 'center', border: { l: 'thin', t: 'thin', b: 'thin', color: LINE } });
+    x.s.put(x.r, 2, 7, str(d.amountInWords).toUpperCase(), { bold: true, wrap: true, fill: SOFT, v: 'center', border: { r: 'thin', t: 'thin', b: 'thin', color: LINE } });
+    x.r++;
+    x.gap();
   }
-  if (vessel) {
-    s.blank();
-    s.kv([
-      ['Bill of lading no.', [d.blNumber, formatDate(d.blDate)].filter(Boolean).join(' / ')],
-      ['Shipping bill no.', [d.shippingBillNumber, formatDate(d.shippingBillDate)].filter(Boolean).join(' / ')],
-      ['Containers', isBreakBulk(d) ? 'BREAK BULK' : d.fcl],
-    ]);
-  }
-  signatory(s, data);
-  terms(s, d.terms);
-  return s.toWorksheet([6, 48, 11, 13, 14, 16]);
+
+  // references on the left, signature on the right
+  const top = x.r;
+  const refs = vessel
+    ? kv([
+        ['Bill of lading no.', [d.blNumber, formatDate(d.blDate)].filter(Boolean).join(' / ')],
+        ['Shipping bill no.', [d.shippingBillNumber, formatDate(d.shippingBillDate)].filter(Boolean).join(' / ')],
+        ['Containers', isBreakBulk(d) ? 'BREAK BULK' : d.fcl],
+      ]).filter((e) => e && 'k' in e && str(e.v).trim())
+    : [];
+  refs.forEach((e, i) => {
+    if (!e || 'text' in e) return;
+    x.s.put(top + i, L.c1, L.label, e.k, { color: GRAY });
+    x.s.put(top + i, L.label + 1, L.c2, e.v, { wrap: true });
+  });
+  const end = d.showSignature ? signatureBox(x, data, top) : top + refs.length;
+  x.r = Math.max(end, top + refs.length);
+  x.gap();
+  terms(x, d.terms);
 }
 
-function packingSheet(data: PrintData, descriptions: Map<string, string>): XLSX.WorkSheet {
+function packingSheet(book: StyledBook, data: PrintData, descriptions: Map<string, string>) {
   const d = data.doc;
   const on = (flag: string) => d[flag] !== false;
-  const s = new Sheet();
-  s.wide('PACKING LIST');
-  exporter(s, data, 'Exporter');
-  s.heading('Invoice details');
-  s.kv([
-    ['Invoice no.', d.documentNumber],
-    ['Date', formatDate(d.documentDate)],
-    ['IEC no.', data.company.iec],
-    ["Buyer's order & date", [d.buyerPoRef, formatDate(d.poDate)].filter(Boolean).join(' / ')],
-    ...(on('includeLc') && d.lcNumber ? ([['LC no. & date', [d.lcNumber, formatDate(d.lcDate)].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
-  ]);
-  s.party('Consignee', data.parties.consignee ?? data.parties.buyer);
-  s.party('Buyer (if other than consignee)', data.parties.consignee ? data.parties.buyer : null);
-  s.party('Notify party', data.parties.notify);
-  s.heading('Shipping details');
-  s.kv([
-    ['Pre-carriage by', d.preCarriageBy],
-    ['Place of pre-receipt', d.placeOfPreReceipt],
-    ['Country of origin', d.originCountryIdLabel],
-    ['Destination country', d.destinationCountryIdLabel],
-    ...(on('includeVessel') ? ([['Vessel / voyage', [d.vesselFlightName, d.voyageNumber].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
-    ['Port of loading', d.portOfLoadingIdLabel],
-    ['Port of discharge', d.portOfDischargeIdLabel],
-    ['Terms of delivery', d.termsOf || d.incoterm],
-    ['Payment', d.paymentTerms || d.paymentTermIdLabel],
-  ]);
+  const x = new Layout(book.sheet('Packing list', WIDTHS));
+  x.title('PACKING LIST', false);
+  x.twoUp(
+    { title: 'Exporter', entries: exporterEntries(data) },
+    {
+      title: 'Invoice details',
+      entries: kv([
+        ['Invoice no.', d.documentNumber],
+        ['Date', formatDate(d.documentDate)],
+        ['IEC no.', data.company.iec],
+        ["Buyer's order & date", [d.buyerPoRef, formatDate(d.poDate)].filter(Boolean).join(' / ')],
+        ...(on('includeLc') && d.lcNumber ? ([['LC no. & date', [d.lcNumber, formatDate(d.lcDate)].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
+      ]),
+    },
+  );
+  x.twoUp(
+    { title: 'Consignee', entries: partyEntries(data.parties.consignee ?? data.parties.buyer) },
+    { title: 'Buyer (if other than consignee)', entries: data.parties.consignee && data.parties.buyer ? partyEntries(data.parties.buyer) : [{ text: 'Same as consignee', italic: true }] },
+  );
+  const hs = [...new Set((d.lines as Row[]).map((l) => str(l.hsCode).trim()).filter(Boolean))];
+  x.twoUp(
+    { title: 'Notify party', entries: partyEntries(data.parties.notify) },
+    {
+      title: 'Marks & numbers',
+      entries: [hs.length ? { text: `HS CODE: ${hs.join(', ')}`, bold: true } : null, ...str(d.marksNumbers).split(/\r?\n/).filter((t) => t.trim()).map((text) => ({ text: text.trim(), bold: true }))].filter(Boolean),
+    },
+  );
+  x.twoUp(
+    {
+      title: 'Shipping details',
+      entries: kv([
+        ['Pre-carriage by', d.preCarriageBy],
+        ['Place of pre-receipt', d.placeOfPreReceipt],
+        ['Country of origin', d.originCountryIdLabel],
+        ['Destination country', d.destinationCountryIdLabel],
+      ]),
+    },
+    {
+      title: '',
+      entries: kv([
+        ...(on('includeVessel') ? ([['Vessel / voyage', [d.vesselFlightName, d.voyageNumber].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
+        ['Port of loading', d.portOfLoadingIdLabel],
+        ['Port of discharge', d.portOfDischargeIdLabel],
+        ['Terms of delivery', d.termsOf || d.incoterm],
+        ['Payment', d.paymentTerms || d.paymentTermIdLabel],
+      ]),
+    },
+  );
 
-  s.heading('Marks & numbers · description of goods');
-  const hs = [...new Set((d.lines as Row[]).map((x) => str(x.hsCode).trim()).filter(Boolean))];
-  if (hs.length) s.wide(`HS CODE: ${hs.join(', ')}`);
-  for (const l of str(d.marksNumbers).split(/\r?\n/)) if (l.trim()) s.wide(l.trim());
+  // "23 X 20' FCL CONTAINING: / TOTAL 23,000 BAGS ONLY" and the free goods description
   const totalBags = Number(d.totalBags) || 0;
-  const stc = saidToContain(d).replace(/\s*SAID TO CONTAIN$/, '');
-  if (isBreakBulk(d)) s.wide('BREAK BULK SHIPMENT CONTAINING:');
-  else if (stc) s.wide(`${stc} CONTAINING:`);
-  if (totalBags) s.wide(`TOTAL ${formatAmount(String(totalBags), 0)} BAGS ONLY`);
-  for (const l of str(d.goodsDescription).split(/\r?\n/)) if (l.trim()) s.wide(l.trim());
-
-  goods(s, data, descriptions, false);
-  if (str(d.packingListNote).trim()) s.wide(str(d.packingListNote).trim().toUpperCase());
-  s.cells([null, 'TOTAL', totalBags, num(d.totalQuantityMt)], [undefined, undefined, COUNT, MT]);
-
   const breakBulk = isBreakBulk(d);
-  const containers = breakBulk ? [] : ((d.containers as Row[]) ?? []);
-  if (breakBulk) {
-    s.heading('Container details');
-    s.wide('BREAK BULK  (NO CONTAINERS)');
-  } else if (containers.length) {
-    s.heading('Container details');
-    const party = data.parties.consignee ?? data.parties.buyer;
-    s.cells(['S.N.', 'Container no.', 'KLIK seal', 'Line seal', 'Net wt (MT)', 'Gross wt (MT)', 'Total bags', sealColumnTitle(party?.name)]);
-    containers.forEach((c, i) =>
-      s.cells([i + 1, str(c.containerNumber), str(c.sealNumber), str(c.lineSealNumber), num(c.netWeightMt), num(c.grossWeightMt), num(c.totalBags), str(c.buyerSealNumber)], [undefined, undefined, undefined, undefined, MT, MT, COUNT]),
-    );
-    const sum = (k: string) => (containers.every((c) => num(c[k]) === null) ? null : Number(round(String(containers.reduce((a, c) => a + (num(c[k]) ?? 0), 0)), 3)));
-    s.cells([`TOTAL (${containers.length} container${containers.length === 1 ? '' : 's'})`, null, null, null, sum('netWeightMt'), sum('grossWeightMt'), sum('totalBags')], [undefined, undefined, undefined, undefined, MT, MT, COUNT]);
+  const stc = saidToContain(d).replace(/\s*SAID TO CONTAIN$/, '');
+  const intro = [breakBulk ? 'BREAK BULK SHIPMENT CONTAINING:' : stc ? `${stc} CONTAINING:` : '', totalBags ? `TOTAL ${totalBags.toLocaleString('en-IN')} BAGS ONLY` : ''].filter(Boolean).join('\n');
+  if (intro || str(d.goodsDescription).trim()) {
+    x.band('Description of goods');
+    x.r++;
+    if (intro) {
+      x.s.put(x.r, 0, 7, intro, { bold: true, underline: true, wrap: true, size: 10 });
+      x.r++;
+    }
+    if (str(d.goodsDescription).trim()) {
+      x.s.put(x.r, 0, 7, str(d.goodsDescription).trim(), { wrap: true });
+      x.r++;
+    }
+    x.gap();
   }
 
-  s.heading('Totals');
-  s.cells([null, 'Total bags', totalBags], [undefined, undefined, COUNT]);
-  s.cells([null, 'Total net weight (MT)', null, num(d.totalQuantityMt)], [undefined, undefined, undefined, MT]);
-  if (num(d.totalGrossWtMt)) s.cells([null, 'Total gross weight (MT)', null, num(d.totalGrossWtMt)], [undefined, undefined, undefined, MT]);
-  s.kv([
-    ['Containers', breakBulk ? 'BREAK BULK' : containers.length ? String(containers.length) : ''],
-    ['Bill of lading no.', [d.blNumber, formatDate(d.blDate)].filter(Boolean).join(' / ')],
-    ['Shipping bill no.', [d.shippingBillNumber, formatDate(d.shippingBillDate)].filter(Boolean).join(' / ')],
-  ]);
-  s.heading('Declaration');
-  s.wide('We declare that this packing list shows the actual weight of the goods described and that all the particulars are true and correct.');
-  signatory(s, data);
-  // the container table is wider than the goods table: columns G and H hold bags and the buyer's seal
-  return s.toWorksheet([16, 48, 14, 14, 14, 14, 12, 18]);
+  const cols: Col[] = [
+    { c1: 0, c2: 0, title: 'S.No', h: 'center' },
+    { c1: 1, c2: 5, title: 'Description of goods' },
+    { c1: 6, c2: 6, title: 'Bags', fmt: COUNT },
+    { c1: 7, c2: 7, title: 'Net wt (MT)', fmt: MT },
+  ];
+  goodsTable(x, data, descriptions, cols, (l) => [num(l.noOfBags) || null, num(l.quantityMt)]);
+  if (str(d.packingListNote).trim()) x.row(cols, [null, str(d.packingListNote).trim().toUpperCase(), null, null], { cell: [undefined, { bold: true }] });
+  x.total(cols, 5, 'TOTAL', [null, null, totalBags, num(d.totalQuantityMt)]);
+  x.gap();
+
+  const containers = breakBulk ? [] : ((d.containers as Row[]) ?? []);
+  if (breakBulk) {
+    x.band('Container details');
+    x.r++;
+    x.s.put(x.r, 0, 7, 'BREAK BULK  (NO CONTAINERS)', { bold: true, h: 'center', border: { l: 'thin', r: 'thin', b: 'thin', color: LINE } });
+    x.r++;
+    x.gap();
+  } else if (containers.length) {
+    x.band(`Container details  (${containers.length})`);
+    x.r++;
+    const party = data.parties.consignee ?? data.parties.buyer;
+    const cc: Col[] = [
+      { c1: 0, c2: 0, title: 'S.N.', h: 'center' },
+      { c1: 1, c2: 1, title: 'Container no.', h: 'center' },
+      { c1: 2, c2: 2, title: 'KLIK seal', h: 'center' },
+      { c1: 3, c2: 3, title: 'Line seal', h: 'center' },
+      { c1: 4, c2: 4, title: 'Net wt (MT)', fmt: MT },
+      { c1: 5, c2: 5, title: 'Gross wt (MT)', fmt: MT },
+      { c1: 6, c2: 6, title: 'Total bags', fmt: COUNT },
+      { c1: 7, c2: 7, title: sealColumnTitle(party?.name), h: 'center' },
+    ];
+    x.head(cc);
+    containers.forEach((c, i) =>
+      x.row(cc, [i + 1, str(c.containerNumber), str(c.sealNumber), str(c.lineSealNumber), num(c.netWeightMt), num(c.grossWeightMt), num(c.totalBags), str(c.buyerSealNumber)], {
+        style: i % 2 ? { fill: SOFT } : undefined,
+      }),
+    );
+    x.total(cc, 3, `TOTAL  (${containers.length} container${containers.length === 1 ? '' : 's'})`, [null, null, null, null, sum(containers, 'netWeightMt', 3), sum(containers, 'grossWeightMt', 3), sum(containers, 'totalBags', 0), null]);
+    x.gap();
+  }
+
+  x.twoUp(
+    {
+      title: 'Totals',
+      entries: [
+        { k: 'Total bags', v: totalBags, fmt: COUNT, bold: true },
+        { k: 'Total net weight (MT)', v: num(d.totalQuantityMt), fmt: MT, bold: true },
+        num(d.totalGrossWtMt) ? { k: 'Total gross weight (MT)', v: num(d.totalGrossWtMt), fmt: MT, bold: true } : null,
+      ].filter(Boolean),
+    },
+    {
+      title: 'References',
+      entries: kv([
+        ['Containers', breakBulk ? 'BREAK BULK' : containers.length ? String(containers.length) : ''],
+        ['Bill of lading no.', [d.blNumber, formatDate(d.blDate)].filter(Boolean).join(' / ')],
+        ['Shipping bill no.', [d.shippingBillNumber, formatDate(d.shippingBillDate)].filter(Boolean).join(' / ')],
+      ]),
+    },
+  );
+
+  const top = x.r;
+  x.s.put(top, L.c1, L.c2, 'Declaration', { bold: true, underline: true });
+  x.s.put(top + 1, L.c1, L.c2, 'We declare that this packing list shows the actual weight of the goods described and that all the particulars are true and correct.', { wrap: true });
+  x.r = d.showSignature ? signatureBox(x, data, top) : top + 2;
 }
 
 /**
@@ -302,10 +507,9 @@ export async function documentExcel(tx: Tx, ctx: RequestContext, key: string, id
   if (key !== 'commercialInvoices') throw badRequest('Excel export is available for commercial invoices', 'Open a commercial invoice and use Excel there.');
   const data = await loadPrintData(tx, ctx, key, id);
   const descriptions = await productTexts(tx, data.doc.lines);
-  const wb = XLSX.utils.book_new();
-  if (kind === 'document') XLSX.utils.book_append_sheet(wb, invoiceSheet(data, descriptions), 'Commercial invoice');
-  XLSX.utils.book_append_sheet(wb, packingSheet(data, descriptions), 'Packing list');
-  const body = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', compression: true }) as Buffer;
+  const book = new StyledBook();
+  if (kind === 'document') invoiceSheet(book, data, descriptions);
+  packingSheet(book, data, descriptions);
   const safe = str(data.doc.documentNumber).replace(/[^A-Za-z0-9-]+/g, '_');
-  return { filename: `${kind === 'document' ? 'Commercial_Invoice' : 'Packing_List'}_${safe}.xlsx`, body };
+  return { filename: `${kind === 'document' ? 'Commercial_Invoice' : 'Packing_List'}_${safe}.xlsx`, body: book.toBuffer() };
 }
