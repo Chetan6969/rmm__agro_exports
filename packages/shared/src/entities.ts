@@ -58,6 +58,11 @@ export interface FieldDef {
    */
   controls?: string[];
   /**
+   * On a select field: the other fields it hides while it holds the value `when`
+   * (e.g. "Container size" = "Break bulk" hides the container count).
+   */
+  hides?: { when: string; fields: string[] };
+  /**
    * On a reference field: offer a "Same as <field>" shortcut that copies another
    * reference field's value (e.g. consignee / notify party "same as buyer").
    */

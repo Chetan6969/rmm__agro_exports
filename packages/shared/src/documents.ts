@@ -8,6 +8,14 @@
 import type { FieldDef } from './entities.js';
 import { add, computeShippingCharges, INCOTERMS, mul, round, sub, type DecimalInput } from './money.js';
 
+/** "Container size" value for cargo shipped loose in the vessel's holds (no containers at all). */
+export const BREAK_BULK = 'Break bulk';
+
+/** True when a commercial invoice ships break bulk (its container size says so). */
+export function isBreakBulk(doc: object | null | undefined): boolean {
+  return /break\s*bulk/i.test(String((doc as { containerSize?: unknown } | null | undefined)?.containerSize ?? ''));
+}
+
 export type DocKey = 'proformaInvoices' | 'productionOrders' | 'commercialInvoices' | 'oceanBills' | 'certificates' | 'selfSealings';
 
 export interface TotalDef {
@@ -400,7 +408,15 @@ export const DOC_LIST: DocDef[] = [
       preCarriageBy,
       placeOfPreReceipt,
       { name: 'noOfContainers', label: 'No. of containers', type: 'integer', help: "Auto-filled from each packing's container load and net weight — change it if the count should differ" },
-      { name: 'containerSize', label: 'Container size', type: 'select', options: ['20 FT', '40 FT'], default: '20 FT', help: `Printed as "<no. of containers> X 20' FCL SAID TO CONTAIN"` },
+      {
+        name: 'containerSize',
+        label: 'Container size',
+        type: 'select',
+        options: ['20 FT', '40 FT', BREAK_BULK],
+        default: '20 FT',
+        help: `Printed as "<no. of containers> X 20' FCL SAID TO CONTAIN". Break bulk: no containers — "BREAK BULK" is printed instead`,
+        hides: { when: BREAK_BULK, fields: ['noOfContainers', 'fcl'] },
+      },
       {
         name: 'includeVessel',
         label: 'Include vessel & shipping bill',

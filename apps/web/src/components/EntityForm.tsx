@@ -173,6 +173,7 @@ export function EntityForm({
   const off = new Set<string>();
   for (const f of def.fields) {
     if (f.type === 'boolean' && f.controls && values[f.name] === false) for (const n of f.controls) off.add(n);
+    if (f.hides && values[f.name] === f.hides.when) for (const n of f.hides.fields) off.add(n);
   }
   const shown = (f: FieldDef) => !f.hidden && !off.has(f.name);
   const labelFor = (name: string) => def.fields.find((x) => x.name === name)?.label ?? name;

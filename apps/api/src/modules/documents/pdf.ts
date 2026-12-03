@@ -7,7 +7,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { add, BUYER_PO, containerCount, fillTemplate, formatAmount, round, sealColumnTitle, valueTerm, type DocDef } from '@rmm/shared';
+import { add, BUYER_PO, containerCount, fillTemplate, isBreakBulk, formatAmount, round, sealColumnTitle, valueTerm, type DocDef } from '@rmm/shared';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import PDFDocument from 'pdfkit';
 import { config } from '../../config.js';
@@ -396,6 +396,7 @@ function lutRow(doc: Row, company: Row): [string, unknown][] {
  * (20 or 40 ft, 20 by default).
  */
 function saidToContain(doc: Row & { containers?: Row[] }): string {
+  if (isBreakBulk(doc)) return 'BREAK BULK';
   const containers = (doc.containers as Row[]) ?? [];
   // Use the editable "No. of containers" box if filled; otherwise the count worked out from
   // each packing's weight and its per-container capacity; otherwise the packing-list count.
@@ -753,7 +754,7 @@ function commercialInvoice(data: PrintData, descriptions: Map<string, string>) {
             : []),
           ['Terms of delivery', d.termsOf || d.incoterm],
           ['Payment', d.paymentTerms || d.paymentTermIdLabel],
-          ...(stc ? ([['Containers', stc]] as [string, unknown][]) : []),
+          ...(stc ? ([[isBreakBulk(d) ? 'Shipment' : 'Containers', stc]] as [string, unknown][]) : []),
         ],
         MIDX,
         RW,
@@ -796,7 +797,7 @@ function commercialInvoice(data: PrintData, descriptions: Map<string, string>) {
         ? [
             d.blNumber ? `Bill of lading no.: ${d.blNumber}   Date: ${formatDate(d.blDate) || '-'}` : '',
             d.shippingBillNumber ? `Shipping bill no.: ${d.shippingBillNumber}   Date: ${formatDate(d.shippingBillDate) || '-'}` : '',
-            d.fcl ? `Containers: ${d.fcl}` : '',
+            isBreakBulk(d) ? 'Shipment: BREAK BULK' : d.fcl ? `Containers: ${d.fcl}` : '',
           ].filter(Boolean)
         : [];
       pdf.font('Helvetica').fontSize(8).fillColor(DARK).text(refs.join('\n'), LEFT, refTop, { width: 260 });
@@ -887,7 +888,7 @@ function packingList(data: PrintData, descriptions: Map<string, string>) {
       }
       const totalBags = Number(d.totalBags) || 0;
       const stc = saidToContain(d).replace(/\s*SAID TO CONTAIN$/, '');
-      const intro = [stc ? `${stc} CONTAINING:` : '', totalBags ? `TOTAL ${formatAmount(String(totalBags), 0)} BAGS ONLY` : ''].filter(Boolean);
+      const intro = [isBreakBulk(d) ? 'BREAK BULK SHIPMENT CONTAINING:' : stc ? `${stc} CONTAINING:` : '', totalBags ? `TOTAL ${formatAmount(String(totalBags), 0)} BAGS ONLY` : ''].filter(Boolean);
       let rightEnd = gh;
       if (intro.length) {
         pdf.font('Helvetica-Bold').fontSize(8.8).fillColor(DARK).text(intro.join('\n'), textX, gh, { width: RIGHT - textX, underline: true });
@@ -910,8 +911,14 @@ function packingList(data: PrintData, descriptions: Map<string, string>) {
       pdf.text(round(str(d.totalQuantityMt), 3), 487, w.y, { width: RIGHT - 487, align: 'right' });
       w.y += 18;
 
-      const containers = (d.containers as Row[]) ?? [];
-      if (containers.length) {
+      const breakBulk = isBreakBulk(d);
+      const containers = breakBulk ? [] : ((d.containers as Row[]) ?? []);
+      if (breakBulk) {
+        w.ensure(40);
+        w.y = w.heading('CONTAINER DETAILS', LEFT, RIGHT - LEFT);
+        pdf.font('Helvetica-Bold').fontSize(9).fillColor(DARK).text('BREAK BULK  (NO CONTAINERS)', LEFT, w.y, { width: RIGHT - LEFT });
+        w.y = pdf.y + 12;
+      } else if (containers.length) {
         const party = data.parties.consignee ?? data.parties.buyer;
         w.ensure(60);
         w.y = w.heading('CONTAINER DETAILS', LEFT, RIGHT - LEFT);
@@ -926,7 +933,7 @@ function packingList(data: PrintData, descriptions: Map<string, string>) {
         ['Total bags', formatAmount(String(totalBags), 0)],
         ['Total net weight', `${round(str(d.totalQuantityMt), 3)} MT`],
         ...(gross ? ([['Total gross weight', `${gross} MT`]] as [string, unknown][]) : []),
-        ...(containers.length ? ([['No. of containers', String(containers.length)]] as [string, unknown][]) : []),
+        ...(breakBulk ? ([['Containers', 'BREAK BULK']] as [string, unknown][]) : containers.length ? ([['No. of containers', String(containers.length)]] as [string, unknown][]) : []),
         ['Bill of lading no.', [d.blNumber, formatDate(d.blDate)].filter(Boolean).join(' / ')],
         ...(d.shippingBillNumber ? ([['Shipping bill no.', [d.shippingBillNumber, formatDate(d.shippingBillDate)].filter(Boolean).join(' / ')]] as [string, unknown][]) : []),
       ];
@@ -1082,7 +1089,7 @@ function certContext(data: PrintData, obl: Row | null, ci: Row | null): Record<s
     net_weight: num(obl?.netWeightMt ?? ci?.totalQuantityMt),
     gross_weight: num(obl?.grossWeightMt ?? ci?.totalGrossWtMt),
     total_bags: str(obl?.totalBags ?? ci?.totalBags),
-    no_of_containers: str(obl?.noOfContainers ?? ci?.noOfContainers),
+    no_of_containers: isBreakBulk(ci) ? 'BREAK BULK' : str(obl?.noOfContainers ?? ci?.noOfContainers),
     lc_no: str(obl?.lcNumber ?? ci?.lcNumber),
     lc_date: formatDate(obl?.lcDate ?? ci?.lcDate),
     lc_applicant_emails: str(obl?.lcApplicantEmails),

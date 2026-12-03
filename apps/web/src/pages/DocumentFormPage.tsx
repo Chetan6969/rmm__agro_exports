@@ -3,6 +3,7 @@ import {
   childDocs,
   computeTotals,
   containerCount,
+  isBreakBulk,
   cellsFromText,
   containerFieldsOf,
   parseContainerText,
@@ -309,11 +310,12 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
 
   // Keep the container count auto-filled from the products until the user types their own.
   useEffect(() => {
-    if (readOnly || def.key !== 'commercialInvoices' || containersTouched.current) return;
+    if (readOnly || def.key !== 'commercialInvoices' || containersTouched.current || isBreakBulk(header)) return;
     const n = containerCount(lines);
     if (n && String(header.noOfContainers ?? '') !== String(n)) setField('noOfContainers', n);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, readOnly]);
+  }, [lines, readOnly, header.containerSize]);
+  const breakBulk = def.key === 'commercialInvoices' && isBreakBulk(header);
 
   // ---------------------------------------------------------------- save
   const payload = () => {
@@ -557,7 +559,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
 
           {!!def.lines.length && (
             <Section
-              title={`Products (${groupIds(lines).length})${def.key === 'commercialInvoices' && containerCount(lines) ? ` · ~${containerCount(lines)} container${containerCount(lines) === 1 ? '' : 's'}` : ''}`}
+              title={`Products (${groupIds(lines).length})${breakBulk ? ' · break bulk' : def.key === 'commercialInvoices' && containerCount(lines) ?` · ~${containerCount(lines)} container${containerCount(lines) === 1 ? '' : 's'}` : ''}`}
               action={
                 !readOnly && (
                   <Button icon={<Plus className="size-3.5" />} onClick={() => setEditing({ group: null })} shortcut="alt+a">
@@ -590,7 +592,15 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
             <ValueSummary header={header} totals={totals} currency={currency} readOnly={readOnly} errors={errors} onChange={(n, v) => onHeaderChange(n, v)} />
           )}
 
-          {def.containers && (
+          {def.containers && breakBulk && (
+            <Section title="Containers">
+              <p className="text-[13px] text-slate-600">
+                <b>Break bulk</b> — the goods go loose in the vessel&apos;s holds, so there are no containers. The invoice and the packing list print <b>BREAK BULK</b> in place of
+                the container count and numbers.
+              </p>
+            </Section>
+          )}
+          {def.containers && !breakBulk && (
             <Section title={`Containers (${containers.length})${def.key === 'commercialInvoices' ? ' · for the packing list' : ''}`}>
               <ContainersEditor def={def} rows={containers} readOnly={readOnly} totalNetMt={totals?.totalQuantityMt} update={(fn) => (setContainers(fn), touch())} />
             </Section>
