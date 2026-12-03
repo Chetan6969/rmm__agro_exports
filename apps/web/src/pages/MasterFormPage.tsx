@@ -218,7 +218,10 @@ function MasterForm({ def, id }: { def: EntityDef; id: string }) {
             readOnly={readOnly}
             suggestFrom={{ key: def.key }}
             onChange={(name, v, l) => {
-              setValues((s) => ({ ...s, [name]: v }));
+              setValues((s) => {
+                const next = { ...s, [name]: v };
+                return def.derive ? { ...next, ...def.derive(next, name) } : next; // e.g. packing weights from the bag fields
+              });
               if (l !== undefined) setLabels((s) => ({ ...s, [name]: l }));
               setErrors((s) => {
                 if (!s[name]) return s;

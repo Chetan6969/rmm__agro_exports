@@ -152,7 +152,9 @@ export async function createRecord(tx: Tx, ctx: RequestContext, key: string, bod
   const { def, table } = resolveEntity(key);
   requirePerm(ctx, moduleKey(def), 'create');
   if (def.scope === 'group' && !ctx.isSuperAdmin) throw forbidden('Only a super admin can create companies', 'Ask a super admin to create the company.');
-  const values = buildEntitySchema(def, 'create').parse(body ?? {}) as Row;
+  const raw = { ...((body ?? {}) as Row) };
+  if (def.derive) Object.assign(raw, def.derive(raw)); // worked-out fields (packing weights) before validation
+  const values = buildEntitySchema(def, 'create').parse(raw) as Row;
   for (const f of def.fields) {
     if ((values[f.name] === undefined || values[f.name] === null) && f.default !== undefined) values[f.name] = f.default;
   }
@@ -172,6 +174,8 @@ export async function updateRecord(tx: Tx, ctx: RequestContext, key: string, id:
   if (typeof version !== 'number') throw badRequest('The record version is missing', HINTS.reload);
   const values = buildEntitySchema(def, 'update').parse(rest) as Row;
   const before = await loadVisible(tx, ctx, def, table, id);
+  // worked-out fields (packing weights) from the record as it will be after this edit
+  if (def.derive) Object.assign(values, buildEntitySchema(def, 'update').parse(def.derive({ ...before, ...values })));
   await checkRefs(tx, def, values);
 
   const updated = (await tx

@@ -1077,9 +1077,15 @@ function GroupEditor({ def, rows, isNew, onClose, onSave }: { def: DocDef; rows:
                         const rice = Number(pk.netWeightKg ?? 0);
                         const bag = Number(pk.tareWeightKg ?? 0);
                         const kg = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
+                        const n = Number(pk.bagsPerMaster ?? 0);
+                        const small = Number(pk.bagKg ?? 0);
+                        const inMaster = small > 0 && n > 1;
                         return (
                           <p className="mt-0.5 text-[11px] text-slate-400">
-                            1 bag = {kg(rice)} kg rice + {kg(bag)} kg bag = <b className="text-slate-500">{kg(rice + bag)} kg gross</b>
+                            {inMaster
+                              ? `1 master bag = ${n} × ${kg(small)} kg = ${kg(rice)} kg rice + ${n} × ${kg(Number(pk.bagTareG ?? 0))} g bags + ${kg(Number(pk.masterBagTareG ?? 0))} g master = `
+                              : `1 bag = ${kg(rice)} kg rice + ${kg(bag)} kg bag = `}
+                            <b className="text-slate-500">{kg(rice + bag)} kg gross</b>
                             {pk.containerCapacityMt ? ` · ${kg(Number(pk.containerCapacityMt))} MT per container` : ''} · bags, gross &amp; containers auto
                           </p>
                         );

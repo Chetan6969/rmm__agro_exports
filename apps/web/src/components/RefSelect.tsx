@@ -393,7 +393,10 @@ function CreateMaster({ entity, initialName, onClose, onCreated }: { entity: str
           errors={errors}
           suggestFrom={{ key: entity }}
           onChange={(n, v, l) => {
-            setValues((s) => ({ ...s, [n]: v }));
+            setValues((s) => {
+              const next = { ...s, [n]: v };
+              return def.derive ? { ...next, ...def.derive(next, n) } : next;
+            });
             if (l !== undefined) setLabelMap((s) => ({ ...s, [n]: l }));
           }}
         />

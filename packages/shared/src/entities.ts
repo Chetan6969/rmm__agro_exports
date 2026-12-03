@@ -10,6 +10,8 @@
  * Permissions (`master.<key>`), RLS policies and UI menu entries are derived automatically.
  */
 
+import { derivePacking } from './packing.js';
+
 export type FieldType =
   | 'text'
   | 'textarea'
@@ -62,6 +64,8 @@ export interface FieldDef {
    * (e.g. "Container size" = "Break bulk" hides the container count).
    */
   hides?: { when: string; fields: string[] };
+  /** Read-only on the form while this other field has a value (the value is worked out from it). */
+  lockedBy?: string;
   /**
    * On a reference field: offer a "Same as <field>" shortcut that copies another
    * reference field's value (e.g. consignee / notify party "same as buyer").
@@ -111,6 +115,11 @@ export interface EntityDef {
   shareable?: boolean;
   displayField: string;
   fields: FieldDef[];
+  /**
+   * Values worked out from others: the form merges the result after every edit (`changed` = the field
+   * edited) and the server applies it on save (no `changed`, merged with the stored record).
+   */
+  derive?: (values: Record<string, unknown>, changed?: string) => Record<string, unknown>;
 }
 
 const active: FieldDef = { name: 'isActive', label: 'Active', type: 'boolean', default: true, list: true };
@@ -317,10 +326,44 @@ export const ENTITY_LIST = [
     scope: 'company',
     shareable: true,
     displayField: 'name',
+    derive: derivePacking,
     fields: [
       { name: 'code', label: 'Code', type: 'text', unique: true, upper: true, list: true, search: true },
       { name: 'name', label: 'Name', type: 'text', required: true, list: true, search: true, span: 2, help: 'e.g. 40 KG jute bag, or 4 × 10 KG jute bag (40 KG master)' },
       { name: 'material', label: 'Material', type: 'select', options: ['PP', 'BOPP', 'Jute', 'Non-woven', 'Cotton', 'Laminated', 'Other'], list: true },
+      {
+        name: 'bagKg',
+        label: 'Bag size (kg)',
+        type: 'decimal',
+        precision: 10,
+        scale: 3,
+        list: true,
+        help: 'Rice in ONE bag: 1, 2, 3, 4, 5, 10, 30 or 40. 1–10 KG bags go in a master bag (filled in below).',
+      },
+      {
+        name: 'bagTareG',
+        label: 'Bag tare weight (g)',
+        type: 'decimal',
+        precision: 10,
+        scale: 1,
+        list: true,
+        help: 'Empty weight of ONE bag in grams, e.g. 4 KG jute 120 g, 40 KG jute 400 g. Filled from the bag weight sheet.',
+      },
+      {
+        name: 'bagsPerMaster',
+        label: 'Bags per master bag',
+        type: 'integer',
+        list: true,
+        help: '1 KG: 20 in a 20 KG master · 2 KG: 10 in 20 KG · 3 KG: 10 in 30 KG · 4 KG: 8 in 32 KG · 5 KG: 8 and 10 KG: 4 in 40 KG. Empty = plain bag.',
+      },
+      {
+        name: 'masterBagTareG',
+        label: 'Master bag tare weight (g)',
+        type: 'decimal',
+        precision: 10,
+        scale: 1,
+        help: 'Empty PP master bag in grams: 20 KG and 30 KG master 60 g, 32 KG and 40 KG master 70 g.',
+      },
       {
         name: 'netWeightKg',
         label: 'Rice per bag (kg)',
@@ -329,7 +372,8 @@ export const ENTITY_LIST = [
         scale: 3,
         required: true,
         list: true,
-        help: 'Net rice in ONE outer bag that is counted: 40 for 40 KG, 4 × 10 KG and 8 × 5 KG; 20 for 20 × 1 KG. No. of bags = MT ÷ this.',
+        lockedBy: 'bagKg',
+        help: 'Net rice in ONE counted bag: 40 for 40 KG, 4 × 10 KG and 8 × 5 KG; 20 for 20 × 1 KG. No. of bags = MT ÷ this. Worked out from bag size × bags per master when the bag size is filled.',
       },
       {
         name: 'tareWeightKg',
@@ -339,7 +383,8 @@ export const ENTITY_LIST = [
         scale: 3,
         default: 0,
         list: true,
-        help: 'Weight of one bag without rice (jute bag + inner packets), in KG: gross per bag minus rice, e.g. 40.7 − 40 = 0.7. Gross = MT + bags × this.',
+        lockedBy: 'bagKg',
+        help: 'Weight of one counted bag without rice, in KG: bags per master × bag tare + master bag tare (8 × 120 g + 70 g = 1.030). Gross = MT + bags × this. Worked out from the bag fields when the bag size is filled.',
       },
       {
         name: 'containerCapacityMt',

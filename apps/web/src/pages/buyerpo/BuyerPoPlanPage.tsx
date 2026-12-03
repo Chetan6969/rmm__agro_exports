@@ -22,6 +22,8 @@ interface Packing {
   bagsPerContainer: number | null;
   containerCapacityMt: string | null;
   tareWeightKg: string | null;
+  /** Bag size on the packing master: rice per outer bag is then worked out there (bag size × bags per master). */
+  bagKg: string | null;
   version: number;
 }
 interface PlanData {
@@ -403,7 +405,13 @@ export function BuyerPoPlanPage() {
                 <tr key={p.id} className="border-t border-slate-100">
                   <td className="px-4 py-2 font-medium">{p.name}</td>
                   <td className="px-3 py-1.5 text-right">
-                    <input className={input} value={v.kg} onChange={(e) => setPack((x) => ({ ...x, [p.id]: { ...v, kg: e.target.value } }))} />
+                    <input
+                      className={input}
+                      value={v.kg}
+                      disabled={num(p.bagKg) > 0}
+                      title={num(p.bagKg) > 0 ? 'From the packing master: bag size × bags per master' : undefined}
+                      onChange={(e) => setPack((x) => ({ ...x, [p.id]: { ...v, kg: e.target.value } }))}
+                    />
                   </td>
                   <td className="px-3 py-1.5 text-right">
                     <input className={input} value={v.bags} onChange={(e) => setPack((x) => ({ ...x, [p.id]: { ...v, bags: e.target.value } }))} />

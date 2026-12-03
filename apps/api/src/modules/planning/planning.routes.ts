@@ -80,6 +80,8 @@ export async function planInput(tx: Tx, piId: string): Promise<PlanLineInput[]> 
       packingText: ln.packingText,
       typedPacking: ln.packingTypeIdText,
       netKg: pk.netWeightKg,
+      bagKg: pk.bagKg,
+      perMaster: pk.bagsPerMaster,
       bagsPerContainer: pk.bagsPerContainer,
       load: sql<string>`coalesce(${ln.containerCapacityMt}, ${pk.containerCapacityMt})`,
       portId: ln.destinationPortId,
@@ -104,7 +106,8 @@ export async function planInput(tx: Tx, piId: string): Promise<PlanLineInput[]> 
       packingName: name || null,
       // typed packing has no master record: take the weight written in it ("40 KG jute bag")
       packKg: Number(r.netKg ?? 0) || (r.typedPacking ? (kgPerBag(str(r.typedPacking)) ?? 0) : 0),
-      innerPacks: innerPacks(name),
+      // small bags per counted bag: from the packing master's bag fields, else read from the name ("8X4 KG")
+      innerPacks: Number(r.bagKg ?? 0) > 0 ? Math.max(1, Number(r.perMaster ?? 0) || 1) : innerPacks(name),
       containerLoadMt: byBags > 0 ? Math.round(byBags) / 1000 : Number(r.load ?? 0) || 0,
       portId: (r.portId as string) ?? null,
       portName: (r.portName as string) ?? null,
@@ -375,7 +378,7 @@ export async function planningRoutes(app: FastifyInstance) {
       const ln = docTables.proformaInvoices.lines!;
       const lc = await orderLc(tx, req.params.piId);
       const packings = (await tx
-        .selectDistinct({ id: pk.id, name: pk.name, netWeightKg: pk.netWeightKg, bagsPerContainer: pk.bagsPerContainer, containerCapacityMt: pk.containerCapacityMt, tareWeightKg: pk.tareWeightKg, version: pk.version })
+        .selectDistinct({ id: pk.id, name: pk.name, netWeightKg: pk.netWeightKg, bagsPerContainer: pk.bagsPerContainer, containerCapacityMt: pk.containerCapacityMt, tareWeightKg: pk.tareWeightKg, bagKg: pk.bagKg, version: pk.version })
         .from(ln)
         .innerJoin(pk, eq(pk.id, ln.packingTypeId))
         .where(eq(ln.documentId, req.params.piId))) as Row[];

@@ -216,7 +216,7 @@ export function EntityForm({
                         value={values[f.name]}
                         label={labels[f.name]}
                         error={errors[f.name]}
-                        readOnly={readOnly}
+                        readOnly={readOnly || (!!f.lockedBy && values[f.lockedBy] != null && values[f.lockedBy] !== '')}
                         sameAs={sameAs}
                         suggest={suggest}
                         freeText={freeText}
