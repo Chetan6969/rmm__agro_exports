@@ -417,6 +417,17 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
     window.open(`/api/documents/${def.key}/${id}/${kind}`, '_blank', 'noopener');
   };
 
+  /** Commercial invoice + packing list as an .xlsx download (same details as the PDFs). */
+  const downloadExcel = () => {
+    if (dirty) return showError(new Error('Save your changes first, then export.'));
+    const a = document.createElement('a');
+    a.href = `/api/documents/${def.key}/${id}/excel`;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
   useHotkeys(
     {
       'mod+s, mod+enter': () => save(),
@@ -483,6 +494,11 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
                 {def.key === 'commercialInvoices' && (
                   <Button icon={<Package className="size-3.5" />} onClick={() => openPdf('packing-list.pdf')}>
                     Packing list
+                  </Button>
+                )}
+                {def.key === 'commercialInvoices' && (
+                  <Button icon={<FileSpreadsheet className="size-3.5" />} onClick={downloadExcel} title="Download the invoice and packing list as an Excel file">
+                    Excel
                   </Button>
                 )}
               </>

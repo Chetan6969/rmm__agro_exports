@@ -29,7 +29,7 @@ const ACCENT = '#13529c';
 const RULE = '#b7c6da';
 
 // ------------------------------------------------------------------ data
-interface Party {
+export interface Party {
   name: string;
   lines: string[];
 }
@@ -42,7 +42,7 @@ interface Images {
   seal: Buffer | null;
 }
 
-interface PrintData {
+export interface PrintData {
   def: DocDef;
   doc: Row & { lines: Row[]; terms: Row[]; containers: Row[] };
   company: Row;
@@ -146,7 +146,7 @@ export async function loadPrintData(tx: Tx, ctx: RequestContext, key: string, id
 }
 
 /** Group the lines by product card (packGroup); unset/0 groups stay as their own single line. */
-function groupLines(lines: Row[]): Row[][] {
+export function groupLines(lines: Row[]): Row[][] {
   const groups: Row[][] = [];
   const byKey = new Map<number, Row[]>();
   let auto = -1;
@@ -165,7 +165,7 @@ function groupLines(lines: Row[]): Row[][] {
 }
 
 /** Product master descriptions for printed lines (name + "description on documents"). */
-async function productTexts(tx: Tx, lines: Row[]): Promise<Map<string, string>> {
+export async function productTexts(tx: Tx, lines: Row[]): Promise<Map<string, string>> {
   const ids = [...new Set(lines.map((l) => l.productId).filter((x): x is string => typeof x === 'string'))];
   if (!ids.length) return new Map();
   const p = masterTables.products;
@@ -382,7 +382,7 @@ function render(build: (w: Writer, pdf: Doc) => void, data: PrintData, title: st
  * "AD230325026009I DATE-28/03/2025" while "Include LUT" is ticked. A blank number / date on the
  * invoice falls back to the company master's LUT; nothing is printed when neither has a number.
  */
-function lutRow(doc: Row, company: Row): [string, unknown][] {
+export function lutRow(doc: Row, company: Row): [string, unknown][] {
   if (doc.includeLut === false) return [];
   const no = str(doc.lutNumber).trim() || str(company.lutNo).trim();
   if (!no) return [];
@@ -395,7 +395,7 @@ function lutRow(doc: Row, company: Row): [string, unknown][] {
  * "23 X 20' FCL SAID TO CONTAIN", from the number of containers and the container size
  * (20 or 40 ft, 20 by default).
  */
-function saidToContain(doc: Row & { containers?: Row[] }): string {
+export function saidToContain(doc: Row & { containers?: Row[] }): string {
   if (isBreakBulk(doc)) return 'BREAK BULK';
   const containers = (doc.containers as Row[]) ?? [];
   // Use the editable "No. of containers" box if filled; otherwise the count worked out from
