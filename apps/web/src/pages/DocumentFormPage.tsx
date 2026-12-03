@@ -417,11 +417,11 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
     window.open(`/api/documents/${def.key}/${id}/${kind}`, '_blank', 'noopener');
   };
 
-  /** Commercial invoice + packing list as an .xlsx download (same details as the PDFs). */
-  const downloadExcel = () => {
+  /** .xlsx download: the invoice + packing list (`excel`) or the packing list alone (same details as the PDFs). */
+  const downloadExcel = (kind: 'excel' | 'packing-list.xlsx') => {
     if (dirty) return showError(new Error('Save your changes first, then export.'));
     const a = document.createElement('a');
-    a.href = `/api/documents/${def.key}/${id}/excel`;
+    a.href = `/api/documents/${def.key}/${id}/${kind}`;
     a.download = '';
     document.body.appendChild(a);
     a.click();
@@ -497,9 +497,14 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
                   </Button>
                 )}
                 {def.key === 'commercialInvoices' && (
-                  <Button icon={<FileSpreadsheet className="size-3.5" />} onClick={downloadExcel} title="Download the invoice and packing list as an Excel file">
-                    Excel
-                  </Button>
+                  <>
+                    <Button icon={<FileSpreadsheet className="size-3.5" />} onClick={() => downloadExcel('excel')} title="Download the invoice and its packing list as an Excel file (two sheets)">
+                      Invoice Excel
+                    </Button>
+                    <Button icon={<FileSpreadsheet className="size-3.5" />} onClick={() => downloadExcel('packing-list.xlsx')} title="Download the packing list alone as an Excel file">
+                      Packing list Excel
+                    </Button>
+                  </>
                 )}
               </>
             )}

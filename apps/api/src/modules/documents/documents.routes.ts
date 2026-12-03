@@ -105,16 +105,18 @@ export async function documentRoutes(app: FastifyInstance) {
     });
   }
 
-  // commercial invoice + packing list as an Excel workbook (same data as the printed PDFs)
-  app.get<{ Params: P }>('/documents/:doc/:id/excel', async (req, reply) => {
-    const ctx = requireCtx(req);
-    const { filename, body } = await inTenantTx(ctx, (tx) => documentExcel(tx, ctx, req.params.doc, req.params.id));
-    return reply
-      .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-      .header('cache-control', 'private, no-store')
-      .header('content-disposition', `attachment; filename="${filename}"`)
-      .send(body);
-  });
+  // commercial invoice + packing list (/excel), or the packing list alone (/packing-list.xlsx), as Excel
+  for (const kind of ['document', 'packing-list'] as const) {
+    app.get<{ Params: P }>(`/documents/:doc/:id/${kind === 'document' ? 'excel' : 'packing-list.xlsx'}`, async (req, reply) => {
+      const ctx = requireCtx(req);
+      const { filename, body } = await inTenantTx(ctx, (tx) => documentExcel(tx, ctx, req.params.doc, req.params.id, kind));
+      return reply
+        .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        .header('cache-control', 'private, no-store')
+        .header('content-disposition', `attachment; filename="${filename}"`)
+        .send(body);
+    });
+  }
 
   app.post<{ Params: P }>('/documents/:doc', async (req, reply) => {
     const ctx = requireCtx(req);

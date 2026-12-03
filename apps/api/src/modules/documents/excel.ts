@@ -294,15 +294,18 @@ function packingSheet(data: PrintData, descriptions: Map<string, string>): XLSX.
   return s.toWorksheet([16, 48, 14, 14, 14, 14, 12, 18]);
 }
 
-/** The .xlsx bytes and file name for one commercial invoice. */
-export async function documentExcel(tx: Tx, ctx: RequestContext, key: string, id: string): Promise<{ filename: string; body: Buffer }> {
+/**
+ * The .xlsx bytes and file name for one commercial invoice: `document` = the invoice and its packing
+ * list (two sheets), `packing-list` = the packing list alone.
+ */
+export async function documentExcel(tx: Tx, ctx: RequestContext, key: string, id: string, kind: 'document' | 'packing-list' = 'document'): Promise<{ filename: string; body: Buffer }> {
   if (key !== 'commercialInvoices') throw badRequest('Excel export is available for commercial invoices', 'Open a commercial invoice and use Excel there.');
   const data = await loadPrintData(tx, ctx, key, id);
   const descriptions = await productTexts(tx, data.doc.lines);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, invoiceSheet(data, descriptions), 'Commercial invoice');
+  if (kind === 'document') XLSX.utils.book_append_sheet(wb, invoiceSheet(data, descriptions), 'Commercial invoice');
   XLSX.utils.book_append_sheet(wb, packingSheet(data, descriptions), 'Packing list');
   const body = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', compression: true }) as Buffer;
   const safe = str(data.doc.documentNumber).replace(/[^A-Za-z0-9-]+/g, '_');
-  return { filename: `Commercial_Invoice_${safe}.xlsx`, body };
+  return { filename: `${kind === 'document' ? 'Commercial_Invoice' : 'Packing_List'}_${safe}.xlsx`, body };
 }
