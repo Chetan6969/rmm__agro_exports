@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { toast, Toaster } from 'sonner';
 import { App } from './App';
+import { SavedToast } from './components/SavedToast';
 import { ApiError } from './lib/api';
 import { SessionProvider } from './lib/session';
 import './index.css';
@@ -20,7 +21,10 @@ const queryClient = new QueryClient({
 // "Saved" / "Deleted" confirmations pop up in the middle of the screen, where the user is looking;
 // errors and warnings stay in the corner so they never cover the form while it is being fixed.
 const success = toast.success;
-toast.success = (message, data) => success(message, { toasterId: 'center', duration: 2500, ...data });
+toast.success = (message, data) =>
+  typeof message === 'string'
+    ? toast.custom(() => <SavedToast message={message} />, { toasterId: 'center', duration: 2500, ...data })
+    : success(message, { toasterId: 'center', duration: 2500, ...data });
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
