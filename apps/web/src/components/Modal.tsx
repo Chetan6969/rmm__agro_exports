@@ -103,7 +103,7 @@ export function UnsavedDialog({
           <Button variant="danger" onClick={onDiscard}>
             Don’t save
           </Button>
-          <Button variant="primary" loading={saving} onClick={onSave} shortcut="enter">
+          <Button variant="primary" loading={saving} onClick={onSave} shortcut="enter" data-autofocus>
             Save
           </Button>
         </>

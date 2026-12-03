@@ -345,6 +345,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
       toast.success(`${def.label} ${saved.documentNumber} saved`);
       for (const w of saved.warnings ?? []) toast.warning(w, { duration: 12000 });
       setDirty(false);
+      blocker.release(); // the guard must not stop the navigation below: it is saved
       cache.clear();
       if (isNew && intake) {
         try {
@@ -407,6 +408,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
     qc.invalidateQueries({ queryKey: ['documents'] });
     toast.success(`${def.label} ${record?.documentNumber} deleted`);
     setDirty(false); // don't let the unsaved-changes guard fire on the way out
+    blocker.release();
     back();
   };
 

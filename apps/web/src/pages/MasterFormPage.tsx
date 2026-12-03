@@ -107,6 +107,7 @@ function MasterForm({ def, id }: { def: EntityDef; id: string }) {
       if (def.key === 'companies') qc.invalidateQueries({ queryKey: ['session'] });
       toast.success(`${def.label} ${String(saved[def.displayField] ?? '')} saved`);
       setDirty(false);
+      blocker.release(); // the guard must not stop the navigation below: it is saved
       cache.clear();
       if (then === 'new') {
         setLoaded(false); // effect re-applies defaults and focuses the first field
@@ -268,6 +269,7 @@ function MasterForm({ def, id }: { def: EntityDef; id: string }) {
           qc.invalidateQueries({ queryKey: ['masters', def.key] });
           qc.invalidateQueries({ queryKey: ['lookup', def.key] });
           setDirty(false); // don't let the unsaved-changes guard fire on the way out
+          blocker.release();
           back();
         }}
       />
