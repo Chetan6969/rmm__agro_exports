@@ -17,7 +17,7 @@ export const BAG_TARE_G: Record<string, Record<number, number>> = {
 /** Small bags (1–10 KG) go in a PP master bag: bags per master, the master's size and its empty weight (grams). */
 export const MASTER_FOR_BAG: Record<number, { bags: number; masterKg: number; tareG: number }> = {
   1: { bags: 20, masterKg: 20, tareG: 60 },
-  2: { bags: 10, masterKg: 20, tareG: 60 },
+  2: { bags: 20, masterKg: 40, tareG: 70 }, // "20X2 KG": 20 bags of 2 KG in a 40 KG master
   3: { bags: 10, masterKg: 30, tareG: 60 },
   4: { bags: 8, masterKg: 32, tareG: 70 },
   5: { bags: 8, masterKg: 40, tareG: 70 },
