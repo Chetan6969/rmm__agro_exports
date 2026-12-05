@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { DataGrid, type Column, type DataGridHandle } from '../../components/DataGrid';
 import { enterNavigation } from '../../components/EntityForm';
 import { ConfirmDialog, Modal } from '../../components/Modal';
-import { Badge, Button, Card, ErrorBox, PageHeader, Spinner } from '../../components/ui';
+import { Badge, Button, Card, ErrorBox, PageHeader, PasswordInput, Spinner } from '../../components/ui';
 import { api, ApiError } from '../../lib/api';
 import { showError } from '../../lib/notify';
 import { useHotkeys } from '../../lib/hotkeys';
@@ -182,15 +182,26 @@ export function UserFormPage() {
   const input = (name: keyof typeof f, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
     <label className="block">
       <span className="mb-1 block text-[12.5px] font-medium text-slate-600">{label}</span>
-      <input
-        data-nav
-        className="field-input"
-        aria-invalid={errors[name] ? true : undefined}
-        value={f[name] as string}
-        onChange={(e) => setF((s) => ({ ...s, [name]: e.target.value }))}
-        disabled={!canEdit}
-        {...props}
-      />
+      {props.type === 'password' ? (
+        <PasswordInput
+          data-nav
+          aria-invalid={errors[name] ? true : undefined}
+          value={f[name] as string}
+          onChange={(e) => setF((s) => ({ ...s, [name]: e.target.value }))}
+          disabled={!canEdit}
+          autoComplete={props.autoComplete}
+        />
+      ) : (
+        <input
+          data-nav
+          className="field-input"
+          aria-invalid={errors[name] ? true : undefined}
+          value={f[name] as string}
+          onChange={(e) => setF((s) => ({ ...s, [name]: e.target.value }))}
+          disabled={!canEdit}
+          {...props}
+        />
+      )}
       {errors[name] && <span className="mt-0.5 block text-[12px] text-red-600">{errors[name]}</span>}
     </label>
   );
@@ -335,7 +346,7 @@ export function UserFormPage() {
       >
         <label className="block">
           <span className="mb-1 block text-[12.5px] font-medium text-slate-600">Temporary password (8+ chars, a letter and a number)</span>
-          <input data-autofocus type="password" autoComplete="new-password" className="field-input" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+          <PasswordInput data-autofocus autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
         </label>
         <p className="mt-2 text-[12.5px] text-slate-500">The user is signed out everywhere and asked to choose a new password.</p>
       </Modal>

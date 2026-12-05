@@ -1,7 +1,7 @@
 import type { SessionInfo } from '@rmm/shared';
 import { Wheat } from 'lucide-react';
 import { useState } from 'react';
-import { Button, ErrorBox } from '../components/ui';
+import { Button, ErrorBox, PasswordInput } from '../components/ui';
 import { api } from '../lib/api';
 import { useSession } from '../lib/session';
 
@@ -42,7 +42,7 @@ export function LoginPage() {
         </label>
         <label className="block">
           <span className="mb-1 block text-[12.5px] font-medium text-slate-600">Password</span>
-          <input type="password" autoComplete="current-password" className="field-input" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <PasswordInput autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
         <Button type="submit" variant="primary" loading={busy} className="w-full justify-center" disabled={!username || !password}>
           Sign in
@@ -90,11 +90,9 @@ export function ChangePasswordPage({ forced }: { forced?: boolean }) {
         ].map(([label, v, set, ac], i) => (
           <label key={label as string} className="block">
             <span className="mb-1 block text-[12.5px] font-medium text-slate-600">{label as string}</span>
-            <input
+            <PasswordInput
               autoFocus={i === 0}
-              type="password"
               autoComplete={ac as string}
-              className="field-input"
               value={v as string}
               onChange={(e) => (set as (s: string) => void)(e.target.value)}
             />

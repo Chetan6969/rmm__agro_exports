@@ -6,7 +6,7 @@ import { Link } from 'react-router';
 import { toast } from 'sonner';
 import { enterNavigation } from '../../components/EntityForm';
 import { ConfirmDialog } from '../../components/Modal';
-import { Badge, Button, Card, ErrorBox, PageHeader, Spinner } from '../../components/ui';
+import { Badge, Button, Card, ErrorBox, PageHeader, PasswordInput, Spinner } from '../../components/ui';
 import { api } from '../../lib/api';
 import { useHotkeys } from '../../lib/hotkeys';
 import { showError } from '../../lib/notify';
@@ -179,9 +179,8 @@ export function MailboxPage() {
             </label>
             <label className="grid gap-1 text-[12.5px] font-medium text-slate-700">
               App password
-              <input
+              <PasswordInput
                 className="field-input font-mono"
-                type="password"
                 autoComplete="new-password"
                 data-nav="1"
                 value={f.password}

@@ -1,5 +1,5 @@
-import { Loader2 } from 'lucide-react';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
+import { useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 import { errorHint, errorMessage } from '../lib/api';
 import { keyLabel } from '../lib/hotkeys';
 
@@ -91,4 +91,28 @@ export function ErrorBox({ error }: { error: unknown }) {
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return <div className={`rounded-md border border-slate-200 bg-white shadow-xs ${className}`}>{children}</div>;
+}
+
+/** Password box with an eye button that shows or hides what was typed. */
+export function PasswordInput({ className = 'field-input', ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+  const [show, setShow] = useState(false);
+  return (
+    <span className="relative block">
+      <input {...props} type={show ? 'text' : 'password'} className={`${className} pr-9`} />
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={(e) => {
+          e.preventDefault();
+          setShow((s) => !s);
+        }}
+        disabled={props.disabled}
+        aria-label={show ? 'Hide password' : 'Show password'}
+        title={show ? 'Hide password' : 'Show password'}
+        className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-slate-400 hover:text-slate-700 disabled:opacity-40"
+      >
+        {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+      </button>
+    </span>
+  );
 }
