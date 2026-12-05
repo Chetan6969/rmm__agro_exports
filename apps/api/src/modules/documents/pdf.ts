@@ -54,7 +54,9 @@ export interface PrintData {
   companyCountry: string | null;
 }
 
-const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+/** Text for print: tabs, stray carriage returns and control characters (from pasted Excel text) become spaces. */
+const str = (v: unknown) =>
+  v === null || v === undefined ? '' : String(v).replace(/\r\n?/g, '\n').replace(/[\t\v\f\u00a0\u0000-\u0008\u000e-\u001f]/g, ' ');
 const dash = (v: unknown) => str(v).trim() || '-';
 
 export function formatDate(v: unknown): string {
@@ -744,8 +746,8 @@ function commercialInvoice(data: PrintData, descriptions: Map<string, string>) {
       const stc = saidToContain(d);
       const r = w.kv(
         [
-          ['Pre-carriage by', d.preCarriageBy],
           ['Place of pre-receipt', d.placeOfPreReceipt],
+          ['Pre-carriage by', d.preCarriageBy],
           ...(vessel
             ? ([
                 ['Place of receipt', d.placeOfReceipt],
@@ -850,8 +852,8 @@ function packingList(data: PrintData, descriptions: Map<string, string>) {
       const sh = w.heading('SHIPPING DETAILS', LEFT, RIGHT - LEFT);
       const l = w.kv(
         [
-          ['Pre-carriage by', d.preCarriageBy],
           ['Place of pre-receipt', d.placeOfPreReceipt],
+          ['Pre-carriage by', d.preCarriageBy],
           ['Country of origin', d.originCountryIdLabel],
           ['Destination country', d.destinationCountryIdLabel],
         ],

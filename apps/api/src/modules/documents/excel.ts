@@ -13,7 +13,9 @@ import { StyledBook, type CellStyle, type Edge, type StyledSheet, type Value } f
 
 type Row = Record<string, unknown>;
 
-const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+/** Text for print: tabs, stray carriage returns and control characters (from pasted Excel text) become spaces. */
+const str = (v: unknown) =>
+  v === null || v === undefined ? '' : String(v).replace(/\r\n?/g, '\n').replace(/[\t\v\f\u00a0\u0000-\u0008\u000e-\u001f]/g, ' ');
 const num = (v: unknown): number | null => {
   if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
@@ -252,8 +254,8 @@ function invoiceSheet(book: StyledBook, data: PrintData, descriptions: Map<strin
         ['Port of loading', d.portOfLoadingIdLabel],
         ['Port of discharge', d.portOfDischargeIdLabel],
         ['Destination country', d.destinationCountryIdLabel],
-        ['Pre-carriage by', d.preCarriageBy],
         ['Place of pre-receipt', d.placeOfPreReceipt],
+        ['Pre-carriage by', d.preCarriageBy],
       ]),
     },
     {
@@ -395,8 +397,8 @@ function packingSheet(book: StyledBook, data: PrintData, descriptions: Map<strin
     {
       title: 'Shipping details',
       entries: kv([
-        ['Pre-carriage by', d.preCarriageBy],
         ['Place of pre-receipt', d.placeOfPreReceipt],
+        ['Pre-carriage by', d.preCarriageBy],
         ['Country of origin', d.originCountryIdLabel],
         ['Destination country', d.destinationCountryIdLabel],
       ]),

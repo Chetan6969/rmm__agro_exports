@@ -4,6 +4,11 @@ import type { EntityDef, FieldDef } from './entities.js';
 /** Empty strings from forms become null. */
 const emptyToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
 
+/** Text pasted from Excel or Word carries tabs, line breaks and non-breaking spaces that print as junk
+ *  in the PDF: a one-line field gets a plain space for each run of them, a multi-line field keeps \n. */
+export const cleanLine = (v: string) => v.replace(/ *[\t\r\n\v\f\u00a0]+ */g, ' ');
+export const cleanText = (v: string) => v.replace(/\r\n?/g, '\n').replace(/[\t\v\f\u00a0]/g, ' ');
+
 function fieldSchema(f: FieldDef): z.ZodType {
   let s: z.ZodType;
   switch (f.type) {
@@ -47,10 +52,12 @@ function fieldSchema(f: FieldDef): z.ZodType {
       s = z.uuid(`${f.label}: invalid reference`);
       break;
   }
+  const clean = f.type === 'text' ? cleanLine : f.type === 'textarea' ? cleanText : null;
+  const prep = (v: unknown) => emptyToNull(clean && typeof v === 'string' ? clean(v) : v);
   if (f.required) {
-    return z.preprocess(emptyToNull, s.refine((v) => v !== null && v !== undefined, `${f.label} is required`));
+    return z.preprocess(prep, s.refine((v) => v !== null && v !== undefined, `${f.label} is required`));
   }
-  return z.preprocess(emptyToNull, s.nullable().optional());
+  return z.preprocess(prep, s.nullable().optional());
 }
 
 /** Validation schema for create (full) or update (partial) payloads of a master. */
