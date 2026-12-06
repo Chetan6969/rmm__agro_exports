@@ -6,6 +6,7 @@ import {
   Building2,
   Factory,
   FileBarChart2,
+  FileDown,
   FileInput,
   FileCheck2,
   FileSignature,
@@ -73,6 +74,8 @@ export const NAV: NavItem[] = [
   { id: 'mis-products', label: 'Product analytics', path: '/mis/products', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'variety grade processing crop year product volume', icon: Boxes },
   { id: 'mis-docs', label: 'Documentation', path: '/mis/documentation', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'compliance certificate checklist documents obl', icon: FileCheck2 },
   { id: 'mis-reports', label: 'Custom reports', path: '/mis/reports', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'report export csv dataset builder', icon: FileBarChart2 },
+  // Report exports: its own section — filtered datasets across every company, downloaded as Excel / PDF.
+  { id: 'report-exports', label: 'Report exports', path: '/reports', group: 'Reports', perm: ['reports.export', 'view'], keywords: 'export excel pdf report invoices all companies company download spreadsheet print professional', icon: FileDown },
   // Planning (sections follow the order of this list: MIS, Planning, Sales, ...): orders, documents in, shipments tracked
   { id: 'buyer-pos', label: 'Buyer POs', path: '/buyer-pos', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'buyer po purchase order mayar upload lc letter of credit planning lots', icon: FileInput },
   { id: 'orders', label: 'Order files (PO + PI)', path: '/orders', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'order file po pi purchase contract buyer lots documents folder status everything about one order planning', icon: FolderOpen },
@@ -125,6 +128,7 @@ export const NAV: NavItem[] = [
 export const GROUP_ICONS: Record<string, LucideIcon> = {
   General: House,
   MIS: LayoutDashboard,
+  Reports: FileDown,
   Sales: Receipt,
   [FLOW]: Workflow,
   [PURCHASE]: ShoppingCart,

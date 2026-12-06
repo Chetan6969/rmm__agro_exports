@@ -40,6 +40,9 @@ export const MODULES: ModuleDef[] = [
   { key: 'sales.purchaseInvoices', label: 'Purchase invoices (supplier bills)', group: 'Purchase', actions: ['view', 'create', 'edit', 'delete'] },
   { key: 'sales.shipments', label: 'Shipments / order planning', group: 'Sales', actions: ['view', 'create', 'edit', 'delete'] },
   { key: 'mis.dashboard', label: 'MIS dashboard', group: 'MIS', actions: ['view', 'export'] },
+  // Report exports: a standalone section that pulls filtered, cross-company datasets out to Excel / PDF.
+  // `view` opens the section and its on-screen preview; `export` downloads the Excel / PDF file.
+  { key: 'reports.export', label: 'Report exports (Excel / PDF)', group: 'Reports', actions: ['view', 'export'] },
   // Freight quotations is its own section, gated separately so only permitted users see the whole area.
   { key: 'freight.quotations', label: 'Freight quotations (email)', group: 'Freight', actions: ['view', 'create', 'edit', 'delete'] },
   ...masterModules,

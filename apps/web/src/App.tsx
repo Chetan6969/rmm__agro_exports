@@ -41,6 +41,7 @@ import { ReportsPage } from './pages/mis/ReportsPage';
 import { TradePage } from './pages/mis/TradePage';
 import { OrderPlanningPage } from './pages/OrderPlanningPage';
 import { ProformaReportsPage } from './pages/ProformaReportsPage';
+import { ReportExportPage } from './pages/reports/ReportExportPage';
 import { RecycleBinPage } from './pages/RecycleBinPage';
 import { ShipmentsPage } from './pages/ShipmentsPage';
 
@@ -60,6 +61,7 @@ const router = createBrowserRouter([
       { path: '/mis/products', element: <ProductsPage /> },
       { path: '/mis/documentation', element: <DocumentationPage /> },
       { path: '/mis/reports', element: <ReportsPage /> },
+      { path: '/reports', element: <ReportExportPage /> },
       { path: '/shipments', element: <ShipmentsPage /> },
       { path: '/orders', element: <OrderListPage /> },
       { path: '/orders/:id', element: <OrderFilePage /> },
