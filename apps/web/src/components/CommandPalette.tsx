@@ -1,7 +1,7 @@
 import { DOC_LIST, ENTITIES } from '@rmm/shared';
 import { useQueries } from '@tanstack/react-query';
 import { Command } from 'cmdk';
-import { Building2, Clock, CornerDownLeft, FilePlus2, Loader2, LogOut, type LucideIcon, Package, Search, Truck, Users } from 'lucide-react';
+import { Clock, CornerDownLeft, FilePlus2, Loader2, LogOut, type LucideIcon, Package, Search, Truck, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -11,6 +11,7 @@ import { GROUP_ICONS, groupLabel, NAV } from '../lib/nav';
 import { showError } from '../lib/notify';
 import { useSession } from '../lib/session';
 import { useDebounced } from '../pages/MasterListPage';
+import { CompanyLogo } from './CompanyLogo';
 
 export type PaletteMode = 'all' | 'company';
 
@@ -133,8 +134,7 @@ export function CommandPalette({ open, mode, onClose }: { open: boolean; mode: P
           }}
           className={itemClass}
         >
-          <Icon icon={Building2} />
-          <span className="font-mono text-[12px] text-slate-500">{c.code}</span>
+          <CompanyLogo code={c.code} name={c.name} />
           <span>{c.name}</span>
           {c.id === session.activeCompany?.id && <span className="ml-auto text-[11px] text-brand-700">current</span>}
         </Command.Item>
