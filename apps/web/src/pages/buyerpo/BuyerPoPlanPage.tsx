@@ -5,8 +5,8 @@
  */
 import { DEFAULT_PLAN_OPTIONS, getEntity, lotChecks, planContainers, planLots, type LcRules, type PlanLineInput, type PlannedLot } from '@rmm/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, Download, Minus, Plus, RotateCcw, Upload, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, Download, Minus, Plus, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { Badge, Button, Card, ErrorBox, Spinner } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 import { showError } from '../../lib/notify';
 import { RefSelect } from '../../components/RefSelect';
 import { mt, num, portName, r3, saveOrderLines, type Row } from './common';
+import { draftAsPlanned, kgLabel, LotEditor, plannedAsDraft, savedAsDraft, savedAsPlanned, type DraftLot, type SavedLot } from './LotEditor';
 
 interface Packing {
   id: string;
@@ -32,7 +33,7 @@ interface PlanData {
   packings: Packing[];
   options: typeof DEFAULT_PLAN_OPTIONS;
   suggestedMarket: 'GULF' | 'EU';
-  lots: (Row & { lotNo: number; status: string; lines: Row[] })[];
+  lots: SavedLot[];
   lc: { number: string | null; latestShipmentDate: string | null; expiryDate: string | null; tolerancePct: number | null; rules: LcRules; sizes: { min: number; target: number; max: number; hardMax: number } };
 }
 
@@ -56,13 +57,6 @@ function specLots(lines: PlanLineInput[], spec: LotSpec): PlannedLot[] {
   });
 }
 
-/** "4*10 KGS JUTE BAG…" → "10 KG", "1*40 KGS…" → "40 KG". */
-const kgLabel = (name: string | null) => {
-  const s = (name ?? '').replace(/^\s*\d+\s*[x×*]\s*/i, '');
-  const m = /(\d{1,3}(?:\.\d+)?)\s*kgs?\b/i.exec(s);
-  return m ? `${Number(m[1])} KG` : (name ?? '—');
-};
-
 const input = 'w-20 rounded-md border border-slate-300 px-2 py-1 text-right text-[13px] tabular-nums focus:border-emerald-500 focus:outline-none';
 
 export function BuyerPoPlanPage() {
@@ -83,9 +77,16 @@ export function BuyerPoPlanPage() {
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [pack, setPack] = useState<Record<string, { kg: string; bags: string }>>({});
   const [saving, setSaving] = useState(false);
+  // the lots on screen: the saved ones to edit, or a worked-out plan (follows the settings until edited by hand)
+  const [source, setSource] = useState<'saved' | 'worked'>('worked');
+  const [draft, setDraft] = useState<DraftLot[]>([]);
+  const [handEdited, setHandEdited] = useState(false);
+  // set up from the server once (and again after a save), so a background refresh never wipes edits
+  const needInit = useRef(true);
 
   useEffect(() => {
-    if (!q.data) return;
+    if (!q.data || !needInit.current) return;
+    needInit.current = false;
     const o = q.data.options;
     setPct(num(o.planPct ?? 102) || 102);
     setTol(num(o.tolerancePct ?? 2));
@@ -94,6 +95,11 @@ export function BuyerPoPlanPage() {
     setMaxLot(o.maxContainersPerLot);
     setHardMax(o.hardMaxContainersPerLot ?? o.maxContainersPerLot);
     setPack(Object.fromEntries(q.data.packings.map((p) => [p.id, { kg: String(num(p.netWeightKg) || ''), bags: p.bagsPerContainer ? String(p.bagsPerContainer) : '' }])));
+    const open = q.data.lots.filter((l) => l.status !== 'CANCELLED' && !l.locked);
+    setDraft(open.length ? savedAsDraft(open, q.data.input) : []);
+    setSource(open.length ? 'saved' : 'worked');
+    setHandEdited(false);
+    setCustom(null);
   }, [q.data]);
 
   // the order lines with the container load the packing setup on this screen gives
@@ -106,16 +112,36 @@ export function BuyerPoPlanPage() {
       return p && kg > 0 && bags > 0 ? { ...l, packKg: kg, containerLoadMt: r3((kg * bags) / 1000) } : l;
     });
   }, [q.data, pack]);
+  const savedLots = useMemo(() => (q.data?.lots ?? []).filter((l) => l.status !== 'CANCELLED'), [q.data]);
+  const lockedLots = savedLots.filter((l) => l.locked);
+  const openLots = savedLots.filter((l) => !l.locked);
+  // what is left to plan: the order minus what the locked (invoiced) lots already ship
+  const planLines = useMemo<PlanLineInput[]>(() => {
+    const done = new Map<string, number>();
+    for (const s of lockedLots) for (const l of s.lines) if (l.orderLineId) done.set(String(l.orderLineId), (done.get(String(l.orderLineId)) ?? 0) + num(l.quantityMt));
+    return lines.map((l) => (l.lineId && done.has(l.lineId) ? { ...l, quantityMt: Math.max(0, r3(l.quantityMt - (done.get(l.lineId) ?? 0))) } : l));
+  }, [lines, lockedLots]); // eslint-disable-line react-hooks/exhaustive-deps
   const opts = { ...DEFAULT_PLAN_OPTIONS, planPct: pct, tolerancePct: tol, fitLots, minContainersPerLot: Math.min(minLot, maxLot), targetContainersPerLot: aimLot, maxContainersPerLot: maxLot, hardMaxContainersPerLot: Math.max(hardMax, maxLot), sequence, overrides };
-  const counts = useMemo(() => planContainers(lines, opts), [lines, pct, tol, fitLots, overrides]); // eslint-disable-line react-hooks/exhaustive-deps
+  const counts = useMemo(() => planContainers(planLines, opts), [planLines, pct, tol, fitLots, overrides]); // eslint-disable-line react-hooks/exhaustive-deps
   // the plan worked out — or the one uploaded from an adjusted Excel
-  const lots: PlannedLot[] = useMemo(() => (custom ? specLots(lines, custom.spec) : planLots(lines, opts)), [lines, pct, tol, fitLots, minLot, aimLot, maxLot, hardMax, sequence, overrides, custom]); // eslint-disable-line react-hooks/exhaustive-deps
+  const workedLots: PlannedLot[] = useMemo(() => (custom ? specLots(planLines, custom.spec) : planLines.some((l) => l.quantityMt > 0) ? planLots(planLines, opts) : []), [planLines, pct, tol, fitLots, minLot, aimLot, maxLot, hardMax, sequence, overrides, custom]); // eslint-disable-line react-hooks/exhaustive-deps
+  const following = source === 'worked' && !handEdited;
+  const firstNo = Math.max(0, ...lockedLots.map((l) => l.lotNo)) + 1;
+  const shown: DraftLot[] = useMemo(
+    () => (following ? plannedAsDraft(workedLots, openLots, q.data?.suggestedMarket ?? 'GULF', firstNo) : draft),
+    [following, workedLots, draft, openLots, firstNo], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const edit = (next: DraftLot[]) => {
+    setDraft(next);
+    setHandEdited(true);
+  };
 
   if (q.error) return <div className="p-6"><ErrorBox error={q.error} /></div>;
   if (!q.data) return <div className="p-6"><Spinner /></div>;
   const d = q.data;
-  const saved = d.lots.filter((l) => l.status !== 'CANCELLED');
-  const started = saved.filter((l) => l.status !== 'PLANNED');
+  const saved = savedLots;
+  // everything that will ship: the locked lots and the lots on screen
+  const lots: PlannedLot[] = [...savedAsPlanned(lockedLots), ...draftAsPlanned(shown, lines)];
   const orderMt = r3(lines.reduce((s, l) => s + l.quantityMt, 0));
   const planMt = r3(lots.reduce((s, l) => s + l.quantityMt, 0));
   const containers = lots.reduce((s, l) => s + l.containers, 0);
@@ -140,9 +166,12 @@ export function BuyerPoPlanPage() {
     setOverrides((o) => ({ ...o, [lineId]: Math.max(0, current + by) }));
   };
 
+  const spec = shown.map((x) => ({ lines: x.lines.filter((l) => l.containers > 0).map((l) => ({ lineId: l.lineId, containers: l.containers })) })).filter((x) => x.lines.length);
   const save = async () => {
-    if (started.length) return showError(new Error(`Lot ${started.map((l) => l.lotNo).join(', ')} has already started — the plan can no longer be replaced here`));
-    if (!lots.length) return showError(new Error('Nothing to plan: check the quantities and packings'));
+    const empty = shown.find((x) => !x.lines.some((l) => l.containers > 0 || (l.quantityMt ?? 0) > 0));
+    if (empty) return showError(new Error(`Lot ${empty.lotNo} has nothing in it — add a line or remove the lot`));
+    const gone = openLots.filter((o) => !shown.some((x) => x.id === o.id));
+    if (gone.length && !window.confirm(`Lot ${gone.map((g) => g.lotNo).join(', ')} will be removed (its uploaded documents move to the order folder). Save?`)) return;
     setSaving(true);
     try {
       // the packing setup used here goes to the packing master first, so the saved plan is the one on screen
@@ -154,9 +183,20 @@ export function BuyerPoPlanPage() {
         for (const f of getEntity('packingTypes')?.fields ?? []) payload[f.name] = rec[f.name];
         await api.put(`/masters/packingTypes/${p.id}`, { ...payload, netWeightKg: String(kg), bagsPerContainer: bags, containerCapacityMt: String(r3((kg * bags) / 1000)), version: rec.version });
       }
-      await api.post(`/planning/${id}/apply`, { ...opts, ...(custom ? { lots: custom.spec } : {}), market: d.suggestedMarket ?? 'GULF', replace: saved.length > 0 });
-      setCustom(null);
+      await api.put(`/planning/${id}/lots`, {
+        planPct: pct,
+        lots: shown.map((x) => ({
+          id: x.id,
+          lotNo: x.lotNo,
+          market: x.market,
+          targetShipDate: x.targetShipDate || null,
+          period: x.period.trim() || null,
+          notes: x.notes.trim() || null,
+          lines: x.lines.map((l) => ({ lineId: l.lineId, containers: l.containers, quantityMt: l.quantityMt })),
+        })),
+      });
       toast.success(`Plan saved: ${lots.length} lots, ${containers} containers`);
+      needInit.current = true;
       void qc.invalidateQueries({ queryKey: ['planning', id] });
       void qc.invalidateQueries({ queryKey: ['order-file', id] });
       void qc.invalidateQueries({ queryKey: ['order-files'] });
@@ -175,7 +215,7 @@ export function BuyerPoPlanPage() {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ...opts, ...(custom ? { lots: custom.spec } : {}) }),
+        body: JSON.stringify({ ...opts, ...(spec.length ? { lots: spec } : {}) }),
       });
       if (!res.ok) throw new Error('Could not make the Excel — try again');
       const blob = await res.blob();
@@ -198,6 +238,8 @@ export function BuyerPoPlanPage() {
       const r = await api.upload<{ lots: LotSpec; problems: string[] }>(`/planning/${id}/excel/read`, file);
       if (!r.lots.length) throw new Error('No lots found in that file');
       setCustom({ spec: r.lots, file: file.name, problems: r.problems });
+      setSource('worked');
+      setHandEdited(false);
       toast.success(`${r.lots.length} lots read from ${file.name}`, { description: 'Check them below, then Save plan.' });
     } catch (e) {
       showError(e);
@@ -206,15 +248,25 @@ export function BuyerPoPlanPage() {
     }
   };
 
+  // what the lots ship of each order line (locked and on-screen lots together)
+  const shipped = new Map<string, { mt: number; containers: number; bags: number }>();
+  for (const lot of lots)
+    for (const l of lot.lines) {
+      if (!l.lineId) continue;
+      const cur = shipped.get(l.lineId) ?? { mt: 0, containers: 0, bags: 0 };
+      shipped.set(l.lineId, { mt: r3(cur.mt + l.quantityMt), containers: cur.containers + l.containers, bags: cur.bags + l.bags });
+    }
   // pack × port rows, in PO order
-  const rows = lines.map((l, i) => ({ l, c: counts[i] })).filter((x) => x.l.quantityMt > 0);
+  const rows = lines
+    .map((l, i) => ({ l, c: counts[planLines.indexOf(planLines.find((p) => p.lineId === l.lineId) ?? planLines[i])] ?? counts[i], s: shipped.get(l.lineId ?? '') ?? { mt: 0, containers: 0, bags: 0 } }))
+    .filter((x) => x.l.quantityMt > 0);
   // per packing: ordered, planned, and whether it stays within the LC tolerance
   const byPacking = [...new Set(rows.map((r) => r.l.packingName ?? '—'))].map((name) => {
     const rs = rows.filter((r) => (r.l.packingName ?? '—') === name);
     const ordered = r3(rs.reduce((s, r) => s + r.l.quantityMt, 0));
-    const planned = r3(rs.reduce((s, r) => s + r.c.containers * r.c.load, 0));
+    const planned = r3(rs.reduce((s, r) => s + r.s.mt, 0));
     const share = ordered ? (planned / ordered) * 100 : 0;
-    return { name, ordered, planned, share, ok: Math.abs(share - 100) <= tol + 1e-9, adjusted: rs.reduce((s, r) => s + r.c.adjusted, 0) };
+    return { name, ordered, planned, share, ok: Math.abs(share - 100) <= tol + 1e-9, adjusted: following ? rs.reduce((s, r) => s + (r.c?.adjusted ?? 0), 0) : 0 };
   });
   const sharePct = orderMt ? (planMt / orderMt) * 100 : 0;
   // the plan against the LC (or the usual rules)
@@ -264,8 +316,32 @@ export function BuyerPoPlanPage() {
               }}
             />
           </label>
-          <Button variant="primary" onClick={() => void save()} disabled={saving || !!started.length}>
-            {saving ? 'Saving…' : saved.length ? 'Save plan (replace)' : 'Save plan'}
+          {(source === 'saved' || handEdited) && (
+            <Button
+              onClick={() => {
+                setCustom(null);
+                setSource('worked');
+                setHandEdited(false);
+              }}
+              title="Work the lots out again from the settings below (the saved lots are replaced only when you save)"
+            >
+              <Sparkles className="size-4" /> Work out a new plan
+            </Button>
+          )}
+          {handEdited && openLots.length > 0 && (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setDraft(savedAsDraft(openLots, d.input));
+                setSource('saved');
+                setHandEdited(false);
+              }}
+            >
+              <RotateCcw className="size-4" /> Undo my changes
+            </Button>
+          )}
+          <Button variant="primary" onClick={() => void save()} disabled={saving}>
+            {saving ? 'Saving…' : 'Save plan'}
           </Button>
           {saved.length > 0 && (
             <Button variant="primary" onClick={() => navigate(`/buyer-pos/${id}/packaging`)}>
@@ -296,7 +372,12 @@ export function BuyerPoPlanPage() {
 
       {saved.length > 0 && (
         <p className="rounded-md bg-sky-50 px-3 py-2 text-[13px] text-sky-800">
-          {saved.length} lots are saved for this PO. Changing anything below and saving replaces them{started.length ? ` — not possible now: lot ${started.map((l) => l.lotNo).join(', ')} has started` : ''}.
+          {source === 'saved' && !handEdited
+            ? `Showing the ${openLots.length} saved lot(s) — change anything in “Lots” below and Save plan. Their booking, checkpoints and documents stay with them.`
+            : handEdited
+              ? 'You changed the lots by hand — Save plan to keep the changes.'
+              : 'Showing a newly worked-out plan; it follows the settings below. Save plan to replace the saved lots (the first ones are reused, so their booking and documents stay).'}
+          {lockedLots.length > 0 && ` Lot ${lockedLots.map((l) => l.lotNo).join(', ')} ${lockedLots.length > 1 ? 'have' : 'has'} an invoice or BL and stay${lockedLots.length > 1 ? '' : 's'} locked; the plan covers the rest of the order.`}
         </p>
       )}
       {noPacking.length > 0 && (
@@ -469,7 +550,10 @@ export function BuyerPoPlanPage() {
       {/* containers per packing and port */}
       <Card className="overflow-x-auto p-0">
         <div className="border-b border-slate-200 px-4 py-2.5 text-[13px] font-semibold text-slate-800">
-          Containers per packing and port <span className="font-normal text-slate-500">· whole containers, blue = changed by hand — use − / + to change</span>
+          Containers per packing and port{' '}
+          <span className="font-normal text-slate-500">
+            {following ? '· whole containers, blue = changed by hand — use − / + to change the worked-out plan' : '· what the lots below ship of each order line (locked lots included)'}
+          </span>
         </div>
         <table className="w-full text-[13px]">
           <thead className="bg-slate-50 text-[12px] text-slate-500">
@@ -484,31 +568,34 @@ export function BuyerPoPlanPage() {
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ l, c }, i) => {
-              const plan = r3(c.containers * c.load);
-              return (
-                <tr key={l.lineId ?? i} className="border-t border-slate-100">
-                  <td className="px-4 py-1.5">{kgLabel(l.packingName)}</td>
-                  <td className="px-3 py-1.5">{portName(l.portName ?? '')}</td>
-                  <td className="px-3 py-1.5 text-right tabular-nums">{mt(l.quantityMt)}</td>
-                  <td className="px-3 py-1.5 text-right text-slate-500 tabular-nums">{mt(r3((l.quantityMt * pct) / 100))}</td>
-                  <td className="px-3 py-1">
+            {rows.map(({ l, c, s }, i) => (
+              <tr key={l.lineId ?? i} className="border-t border-slate-100">
+                <td className="px-4 py-1.5">{kgLabel(l.packingName)}</td>
+                <td className="px-3 py-1.5">{portName(l.portName ?? '')}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{mt(l.quantityMt)}</td>
+                <td className="px-3 py-1.5 text-right text-slate-500 tabular-nums">{mt(r3((l.quantityMt * pct) / 100))}</td>
+                <td className="px-3 py-1">
+                  {following && c ? (
                     <div className="flex items-center justify-center gap-1">
                       <button type="button" className="rounded border border-slate-300 p-0.5 hover:bg-slate-100" onClick={() => bump(l.lineId, c.containers, -1)} aria-label="One container less">
                         <Minus className="size-3.5" />
                       </button>
-                      <span className={`w-8 text-center font-semibold tabular-nums ${c.byHand ? 'text-sky-700' : ''}`}>{c.containers}</span>
+                      <span className={`w-8 text-center font-semibold tabular-nums ${c.byHand ? 'text-sky-700' : ''}`}>{s.containers}</span>
                       {c.adjusted !== 0 && <span className="text-[11px] text-sky-700" title={`Added or dropped to reach up to ${pct}% of the PO, within ±${tol}%`}>{c.adjusted > 0 ? '+' : ''}{c.adjusted}</span>}
                       <button type="button" className="rounded border border-slate-300 p-0.5 hover:bg-slate-100" onClick={() => bump(l.lineId, c.containers, 1)} aria-label="One container more">
                         <Plus className="size-3.5" />
                       </button>
                     </div>
-                  </td>
-                  <td className="px-3 py-1.5 text-right font-medium tabular-nums">{mt(plan)}</td>
-                  <td className="px-4 py-1.5 text-right tabular-nums">{l.packKg ? Math.round((plan * 1000) / l.packKg).toLocaleString('en-IN') : '—'}</td>
-                </tr>
-              );
-            })}
+                  ) : (
+                    <div className="text-center font-semibold tabular-nums">{s.containers}</div>
+                  )}
+                </td>
+                <td className={`px-3 py-1.5 text-right font-medium tabular-nums ${s.mt + 0.001 < l.quantityMt * (1 - tol / 100) ? 'text-amber-700' : ''}`} title={s.mt + 0.001 < l.quantityMt * (1 - tol / 100) ? `${mt(r3(l.quantityMt - s.mt))} MT of this line is not in any lot yet` : undefined}>
+                  {mt(s.mt)}
+                </td>
+                <td className="px-4 py-1.5 text-right tabular-nums">{s.bags.toLocaleString('en-IN')}</td>
+              </tr>
+            ))}
           </tbody>
           <tfoot>
             <tr className="border-t-2 border-slate-200 font-semibold">
@@ -523,53 +610,13 @@ export function BuyerPoPlanPage() {
         </table>
       </Card>
 
-      {/* the lots, as in the planning sheet */}
-      <Card className="overflow-x-auto p-0">
-        <div className="border-b border-slate-200 px-4 py-2.5 text-[13px] font-semibold text-slate-800">
-          Lots <span className="font-normal text-slate-500">· at most {maxLot} containers each</span>
-        </div>
-        <table className="w-full text-[13px]">
-          <thead className="bg-slate-50 text-[12px] text-slate-500">
-            <tr>
-              <th className="px-4 py-2 text-left">Lot</th>
-              <th className="px-3 py-2 text-left">Port</th>
-              <th className="px-3 py-2 text-right">MT</th>
-              <th className="px-3 py-2 text-left">KG</th>
-              <th className="px-3 py-2 text-right">No. of bags</th>
-              <th className="px-4 py-2 text-right">Containers</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lots.map((lot) =>
-              lot.lines.map((l, i) => (
-                <tr key={`${lot.lotNo}-${i}`} className={i === 0 ? 'border-t-2 border-slate-200' : 'border-t border-slate-100'}>
-                  <td className="px-4 py-1.5 font-semibold whitespace-nowrap">
-                    {i === 0 ? (
-                      <>
-                        Lot - {lot.lotNo} <span className="font-normal text-slate-500">({lot.containers} cont · {mt(lot.quantityMt)} MT)</span>
-                      </>
-                    ) : null}
-                  </td>
-                  <td className="px-3 py-1.5">{portName(l.portName ?? '')}</td>
-                  <td className="px-3 py-1.5 text-right tabular-nums">{mt(l.quantityMt)}</td>
-                  <td className="px-3 py-1.5">{kgLabel(l.packingName)}</td>
-                  <td className="px-3 py-1.5 text-right tabular-nums">{l.bags.toLocaleString('en-IN')}</td>
-                  <td className="px-4 py-1.5 text-right tabular-nums">{l.containers}</td>
-                </tr>
-              )),
-            )}
-          </tbody>
-          <tfoot>
-            <tr className="border-t-2 border-slate-300 font-semibold">
-              <td className="px-4 py-2" colSpan={2}>Total</td>
-              <td className="px-3 py-2 text-right tabular-nums">{mt(planMt)}</td>
-              <td />
-              <td className="px-3 py-2 text-right tabular-nums">{lots.reduce((s, l) => s + l.bags, 0).toLocaleString('en-IN')}</td>
-              <td className="px-4 py-2 text-right tabular-nums">{containers}</td>
-            </tr>
-          </tfoot>
-        </table>
-      </Card>
+      {/* the lots: edit anything, locked (invoiced) lots shown above */}
+      <LotEditor draft={shown} onChange={edit} lines={lines} locked={lockedLots} />
+      <div className="flex justify-end gap-2">
+        <Button variant="primary" onClick={() => void save()} disabled={saving}>
+          {saving ? 'Saving…' : 'Save plan'}
+        </Button>
+      </div>
     </div>
     </div>
   );

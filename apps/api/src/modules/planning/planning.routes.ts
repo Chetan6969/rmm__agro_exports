@@ -117,11 +117,29 @@ export async function planInput(tx: Tx, piId: string): Promise<PlanLineInput[]> 
   });
 }
 
+const decimalText = (msg: string) => z.union([z.string(), z.number()]).transform((v) => String(v).trim()).refine((v) => isDecimal(v), msg);
+/** Fields of a packaging line that can be changed by hand. */
+const packagingEdit = z.object({
+  supplierId: z.uuid().nullable().optional(),
+  rate: z.string().refine((v) => v === '' || isDecimal(v), 'Enter a rate').nullable().optional(),
+  quantity: z.number().int().min(0).optional(),
+  label: z.string().trim().min(1).max(160).optional(),
+  packingName: z.string().trim().min(1).max(160).optional(),
+  bags: z.number().int().min(0).max(10_000_000).optional(),
+  perBag: decimalText('Enter how many per bag').optional(),
+  freePct: decimalText('Enter the spare %').optional(),
+});
+/** Pieces to buy: bags × pieces per bag, plus the spare %. */
+const packQty = (bags: number, perBag: string | number, freePct: string | number) => Math.round(bags * Number(perBag) * (1 + Number(freePct) / 100) - 1e-9);
+
+/** A lot with a commercial invoice or a bill of lading is locked on the plan: change it on its invoice. */
+const isLockedLot = (l: Row) => !!(l.commercialInvoiceId || l.oceanBillId || l.blNumber || l.invoiceNumber);
+
 async function lotsWithLines(tx: Tx, piId: string) {
   const lots = (await tx.select().from(shipments).where(and(eq(shipments.proformaInvoiceId, piId), isNull(shipments.deletedAt))).orderBy(asc(shipments.lotNo))) as Row[];
   const ids = lots.map((l) => l.id as string);
   const lines = ids.length ? ((await tx.select().from(shipmentLines).where(inArray(shipmentLines.shipmentId, ids)).orderBy(asc(shipmentLines.position))) as Row[]) : [];
-  return lots.map((l) => ({ ...l, lines: lines.filter((x) => x.shipmentId === l.id) }) as Row & { lines: Row[] });
+  return lots.map((l) => ({ ...l, locked: isLockedLot(l), lines: lines.filter((x) => x.shipmentId === l.id) }) as Row & { locked: boolean; lines: Row[] });
 }
 
 /** Whom the buyer's PO says to buy packaging from (read in the inbox, checked there), matched to Suppliers. */
@@ -453,6 +471,102 @@ export async function planningRoutes(app: FastifyInstance) {
     });
   });
 
+  /**
+   * Save the lots exactly as edited on the plan screen. Lots that keep their id are changed in place, so
+   * their booking, BL, checkpoints and documents stay with them; new lots are added; lots left out are removed
+   * (their uploaded documents move to the order folder). Lots with a commercial invoice or BL are locked:
+   * they are kept as they are and may not be changed here.
+   */
+  app.put<{ Params: { piId: string } }>('/planning/:piId/lots', async (req) => {
+    const ctx = requireCtx(req);
+    requirePerm(ctx, 'sales.shipments', 'edit');
+    const companyId = requireCompany(ctx);
+    const date = z.string().regex(dateRx);
+    const body = z
+      .object({
+        planPct: z.number().min(50).max(150).optional(),
+        defaultContainerLoadMt: z.number().min(1).max(40).optional(),
+        lots: z
+          .array(
+            z.object({
+              id: z.uuid().nullable().optional(),
+              lotNo: z.number().int().min(1).max(999),
+              market: z.enum(['GULF', 'EU']),
+              targetShipDate: date.nullable().optional(),
+              period: z.string().trim().max(60).nullable().optional(),
+              notes: z.string().trim().max(500).nullable().optional(),
+              lines: z
+                .array(z.object({ lineId: z.string().min(1), containers: z.number().int().min(0).max(200), quantityMt: z.number().min(0).max(100000).nullable().optional() }))
+                .min(1),
+            }),
+          )
+          .max(200),
+      })
+      .parse(req.body ?? {});
+    return inTenantTx(ctx, async (tx) => {
+      const order = await orderHeader(tx, req.params.piId);
+      if (order.status === 'CANCELLED') throw badRequest('This order is cancelled');
+      const input = await planInput(tx, req.params.piId);
+      const existing = (await tx.select().from(shipments).where(and(eq(shipments.proformaInvoiceId, req.params.piId), isNull(shipments.deletedAt), ne(shipments.status, 'CANCELLED')))) as Row[];
+      const locked = existing.filter(isLockedLot);
+      const lockedIds = new Set(locked.map((l) => l.id as string));
+      const byId = new Map(existing.map((l) => [l.id as string, l]));
+      for (const l of body.lots) {
+        if (l.id && lockedIds.has(l.id)) throw conflict(`Lot ${byId.get(l.id)?.lotNo} has an invoice or BL and is locked`, 'Change it on its commercial invoice instead.');
+        if (l.id && !byId.has(l.id)) throw badRequest('A lot on the screen no longer exists', 'Reload the page and edit again.');
+      }
+      // lot numbers stay unique among the order's lots (the locked ones included)
+      const numbers = [...locked.map((l) => Number(l.lotNo)), ...body.lots.map((l) => l.lotNo)];
+      const dup = numbers.find((n, i) => numbers.indexOf(n) !== i);
+      if (dup !== undefined) throw badRequest(`Lot ${dup} is used twice`, 'Give every lot its own number.');
+      if (body.planPct !== undefined) {
+        const pi = docTables.proformaInvoices.header;
+        await tx.update(pi).set({ planPct: String(body.planPct), updatedAt: new Date(), updatedBy: ctx.userId }).where(eq(pi.id, req.params.piId));
+      }
+      // lots no longer on the plan: removed (recycle bin); their documents move to the order folder
+      const keep = new Set(body.lots.map((l) => l.id).filter(Boolean) as string[]);
+      const gone = existing.filter((l) => !lockedIds.has(l.id as string) && !keep.has(l.id as string)).map((l) => l.id as string);
+      if (gone.length) {
+        await tx.update(shipments).set({ deletedAt: new Date(), deletedBy: ctx.userId, deleteReason: 'Removed from the plan' }).where(inArray(shipments.id, gone));
+        await tx.update(inboxItems).set({ shipmentId: null }).where(inArray(inboxItems.shipmentId, gone));
+      }
+      let made = 0;
+      let changed = 0;
+      for (const spec of body.lots) {
+        const lines = spec.lines.filter((x) => x.containers > 0 || (x.quantityMt ?? 0) > 0);
+        if (!lines.length) throw badRequest(`Lot ${spec.lotNo} has nothing in it`, 'Give it at least one line with containers, or remove the lot.');
+        const [lot] = explicitLots(input, [{ lines: lines.map((x) => ({ lineId: x.lineId, containers: Math.max(x.containers, 0) })) }], body);
+        // a quantity typed by hand wins over containers × container load
+        lot.lines = lot.lines.map((l, i) => {
+          const typed = lines[i].quantityMt;
+          if (typed === null || typed === undefined || typed === l.quantityMt) return l;
+          return { ...l, quantityMt: typed, bags: l.packKg > 0 ? Math.round((typed * 1000) / l.packKg) : 0 };
+        });
+        const qty = Math.round(lot.lines.reduce((s, l) => s + l.quantityMt, 0) * 1000) / 1000;
+        const containers = lot.lines.reduce((s, l) => s + l.containers, 0);
+        const values = { lotNo: spec.lotNo, market: spec.market, quantityMt: String(qty), containerCount: containers, targetShipDate: spec.targetShipDate ?? null, period: spec.period ?? null, notes: spec.notes ?? null, updatedAt: new Date(), updatedBy: ctx.userId };
+        let shipmentId = spec.id ?? null;
+        if (shipmentId) {
+          await tx.update(shipments).set({ ...values, version: sql`${shipments.version} + 1` }).where(eq(shipments.id, shipmentId));
+          await tx.delete(shipmentLines).where(eq(shipmentLines.shipmentId, shipmentId));
+          changed++;
+        } else {
+          const [s] = await tx
+            .insert(shipments)
+            .values({ ...values, companyId, proformaInvoiceId: req.params.piId, status: 'PLANNED', createdBy: ctx.userId })
+            .returning({ id: shipments.id });
+          shipmentId = s.id;
+          made++;
+        }
+        await tx.insert(shipmentLines).values(
+          lot.lines.map((l, i) => ({ companyId, shipmentId: shipmentId!, orderLineId: l.lineId, label: l.label, packingTypeId: l.packingTypeId, packingName: l.packingName, packKg: String(l.packKg), innerPacks: l.innerPacks, portId: l.portId, portName: l.portName, quantityMt: String(l.quantityMt), bags: l.bags, containers: l.containers, position: i })),
+        );
+      }
+      await audit(tx, ctx, { entity: 'shipments', recordId: req.params.piId, action: 'edit-plan', meta: { created: made, changed, removed: gone.length, locked: locked.length } });
+      return { created: made, changed, removed: gone.length, lots: await lotsWithLines(tx, req.params.piId) };
+    });
+  });
+
   /** Work out the packaging to buy from the planned lots (keeps chosen suppliers and rates). */
   app.post<{ Params: { piId: string } }>('/planning/:piId/packaging', async (req) => {
     const ctx = requireCtx(req);
@@ -482,7 +596,8 @@ export async function planningRoutes(app: FastifyInstance) {
       const ordered = new Map<string, number>();
       for (const o of old.filter((x) => x.status === 'ORDERED')) ordered.set(keyOf(o), (ordered.get(keyOf(o)) ?? 0) + o.quantity);
       const prev = new Map(old.filter((x) => x.status === 'TO_ORDER').map((x) => [keyOf(x), x]));
-      await tx.delete(packagingItems).where(and(eq(packagingItems.proformaInvoiceId, req.params.piId), eq(packagingItems.status, 'TO_ORDER')));
+      // items added by hand stay; the worked-out ones are made again
+      await tx.delete(packagingItems).where(and(eq(packagingItems.proformaInvoiceId, req.params.piId), eq(packagingItems.status, 'TO_ORDER'), ne(packagingItems.component, 'custom')));
       const hints = await supplierHints(tx, req.params.piId);
       let pos = old.length;
       for (const n of needs) {
@@ -500,17 +615,69 @@ export async function planningRoutes(app: FastifyInstance) {
     const ctx = requireCtx(req);
     requirePerm(ctx, 'sales.vendorPos', 'edit');
     requireCompany(ctx);
-    const body = z.object({ supplierId: z.uuid().nullable().optional(), rate: z.string().refine((v) => v === '' || isDecimal(v), 'Enter a rate').nullable().optional(), quantity: z.number().int().min(0).optional() }).parse(req.body);
+    const body = packagingEdit.parse(req.body);
     return inTenantTx(ctx, async (tx) => {
       const [it] = await tx.select().from(packagingItems).where(eq(packagingItems.id, req.params.id));
       if (!it) throw notFound('Packaging line not found');
-      if (it.status === 'ORDERED') throw conflict('This line is already on a purchase order', 'Change the purchase order instead.');
+      if (it.status === 'ORDERED') throw conflict('This line is already on a purchase order', 'Change the purchase order, or delete the draft purchase order to edit its lines here again.');
+      const bags = body.bags ?? it.bags;
+      const perBag = body.perBag ?? it.perBag;
+      const freePct = body.freePct ?? it.freePct;
+      // bags, per bag or spare % changed (and no quantity typed): the quantity follows them
+      const recount = body.quantity === undefined && (body.bags !== undefined || body.perBag !== undefined || body.freePct !== undefined);
+      const quantity = recount ? packQty(bags, perBag, freePct) : (body.quantity ?? it.quantity);
       const [row] = await tx
         .update(packagingItems)
-        .set({ supplierId: body.supplierId === undefined ? it.supplierId : body.supplierId, rate: body.rate === undefined ? it.rate : body.rate || null, quantity: body.quantity ?? it.quantity, updatedAt: new Date() })
+        .set({
+          supplierId: body.supplierId === undefined ? it.supplierId : body.supplierId,
+          rate: body.rate === undefined ? it.rate : body.rate || null,
+          label: body.label ?? it.label,
+          packingName: body.packingName ?? it.packingName,
+          bags,
+          perBag,
+          freePct,
+          quantity,
+          updatedAt: new Date(),
+        })
         .where(eq(packagingItems.id, it.id))
         .returning();
       return row;
+    });
+  });
+
+  /** Add a packaging line by hand (an item the worked-out list does not have). It stays when the list is worked out again. */
+  app.post<{ Params: { piId: string } }>('/planning/:piId/packaging-items', async (req) => {
+    const ctx = requireCtx(req);
+    requirePerm(ctx, 'sales.vendorPos', 'create');
+    const companyId = requireCompany(ctx);
+    const body = packagingEdit.extend({ label: z.string().trim().min(1, 'Name the item').max(160), packingName: z.string().trim().min(1, 'Say what packing it is for').max(160) }).parse(req.body);
+    return inTenantTx(ctx, async (tx) => {
+      await orderHeader(tx, req.params.piId);
+      const [{ last }] = await tx.select({ last: sql<number>`coalesce(max(${packagingItems.position}), 0)::int` }).from(packagingItems).where(eq(packagingItems.proformaInvoiceId, req.params.piId));
+      const bags = body.bags ?? 0;
+      const perBag = body.perBag ?? '1';
+      const freePct = body.freePct ?? '0';
+      const [row] = await tx
+        .insert(packagingItems)
+        .values({ companyId, proformaInvoiceId: req.params.piId, component: 'custom', label: body.label, packingName: body.packingName, bags, perBag, freePct, quantity: body.quantity ?? packQty(bags, perBag, freePct), supplierId: body.supplierId ?? null, rate: body.rate || null, status: 'TO_ORDER', position: last + 1 })
+        .returning();
+      await audit(tx, ctx, { entity: 'packaging', recordId: req.params.piId, action: 'add-item', meta: { label: body.label } });
+      return row;
+    });
+  });
+
+  /** Remove a packaging line that is not on a purchase order yet. */
+  app.delete<{ Params: { id: string } }>('/packaging-items/:id', async (req) => {
+    const ctx = requireCtx(req);
+    requirePerm(ctx, 'sales.vendorPos', 'edit');
+    requireCompany(ctx);
+    return inTenantTx(ctx, async (tx) => {
+      const [it] = await tx.select().from(packagingItems).where(eq(packagingItems.id, req.params.id));
+      if (!it) throw notFound('Packaging line not found');
+      if (it.status === 'ORDERED') throw conflict('This line is on a purchase order', 'Delete or cancel that purchase order first.');
+      await tx.delete(packagingItems).where(eq(packagingItems.id, it.id));
+      await audit(tx, ctx, { entity: 'packaging', recordId: it.proformaInvoiceId, action: 'remove-item', meta: { label: it.label, quantity: it.quantity } });
+      return { ok: true };
     });
   });
 

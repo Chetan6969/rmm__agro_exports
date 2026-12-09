@@ -67,7 +67,7 @@ function LotNode({ lot, orderId }: { lot: OrderLot; orderId: string }) {
               <FilePlus2 className="size-3.5" /> Make invoice
             </Link>
           )}
-          <Link to={`/orders/${orderId}?tab=lots`} className="text-slate-500 hover:underline">
+          <Link to={`/planning/orders/${orderId}/lots/${lot.id}`} className="text-slate-500 hover:underline">
             Open lot
           </Link>
         </>

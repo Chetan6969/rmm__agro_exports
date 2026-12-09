@@ -186,7 +186,7 @@ export function BuyerPoLotsPage() {
                           </Link>
                         )}
                         <div>
-                          <Link to={`/orders/${id}?tab=lots`} className="text-slate-500 hover:underline">
+                          <Link to={`/planning/orders/${id}/lots/${l.id}`} className="text-slate-500 hover:underline">
                             Open lot (booking, BL, documents)
                           </Link>
                         </div>

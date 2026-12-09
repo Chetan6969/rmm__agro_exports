@@ -1,13 +1,13 @@
 /**
- * One order's file: everything about one PO / PI and nothing about the others.
- * Tabs: Lots · Documents (a folder for the order and one per lot) · Plan & packaging · Freight & payments.
+ * One order (Planning → Orders): everything about one PO / PI and nothing about the others.
+ * Tabs: Lots (each opens its lot page: pipeline, tracking, documents) · Order papers · Purchases · Freight & payments.
+ * The plan and the packaging are edited on the Buyer PO screens; lot / invoice documents in Invoice documents.
  */
 import { formatAmount, PURCHASE_CATEGORIES } from '@rmm/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Check, ChevronDown, ChevronRight, FileText, FileUp, Folder, FolderOpen, MailSearch, Pencil, Plus } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Boxes, Check, ChevronRight, FileText, FileUp, Folder, FolderOpen, MailSearch, Package, Pencil, Plus } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { AutoPlanPanel } from '../../components/AutoPlanPanel';
 import { Chip } from '../../components/OrderGroups';
 import { PurchaseInvoiceModal, PurchaseOrderModal, type PurchaseInvoiceRow } from '../../components/PurchaseForms';
 import { Button, Card, ErrorBox, PageHeader, Spinner } from '../../components/ui';
@@ -18,12 +18,10 @@ import { useSession } from '../../lib/session';
 import { STATUS_LABEL, STATUS_TONE, uploadToInbox } from './InboxPage';
 import { NEXT_STEP, type FileRef, type MadeDoc, type OrderFile, type OrderLot } from './orderTypes';
 import { BillTable } from './PurchaseInvoicesPage';
-import { LotModal } from './TrackerPage';
 
 const TABS = [
   { key: 'lots', label: 'Lots' },
-  { key: 'documents', label: 'Documents' },
-  { key: 'plan', label: 'Plan & packaging' },
+  { key: 'papers', label: 'Order papers' },
   { key: 'purchases', label: 'Purchases' },
   { key: 'money', label: 'Freight & payments' },
 ];
@@ -35,17 +33,21 @@ export function OrderFilePage() {
   const qc = useQueryClient();
   const { can } = useSession();
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') ?? 'lots';
+  const raw = params.get('tab') ?? 'lots';
+  // old links: ?tab=documents → order papers, ?tab=plan → the plan screen
+  const tab = raw === 'documents' ? 'papers' : raw;
   const q = useQuery({
     queryKey: ['order-file', id],
     queryFn: () => api.get<OrderFile>(`/order-files/${id}`),
     // keep refreshing while a just-uploaded document is still being read
     refetchInterval: (query) => (query.state.data?.folders.toReview.some((f) => f.status === 'QUEUED' || f.status === 'READING') ? 2500 : false),
   });
-  const [lotOpen, setLotOpen] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const into = useRef<{ orderId?: string; shipmentId?: string }>({});
   const setTab = (t: string) => setParams(t === 'lots' ? {} : { tab: t }, { replace: true });
+  const openLot = (lotId: string) => navigate(`/planning/orders/${id}/lots/${lotId}`);
+  // steps that live on other screens: the plan / packaging (Buyer PO), the lot documents (Invoice documents)
+  const go = (t: string) => (t === 'plan' ? navigate(`/buyer-pos/${id}/plan`) : t === 'packaging' ? navigate(`/buyer-pos/${id}/packaging`) : t === 'documents' ? navigate(`/planning/documents?order=${id}`) : setTab(t));
   const refresh = () => qc.invalidateQueries({ queryKey: ['order-file', id] });
   const canUpload = can('sales.intake', 'create');
 
@@ -67,10 +69,9 @@ export function OrderFilePage() {
       ...Object.fromEntries(TABS.map((t, i) => [`alt+${i + 1}`, () => setTab(t.key)])),
 
       'alt+u': () => canUpload && choose({ orderId: id }),
-      esc: () => navigate('/orders'),
+      esc: () => navigate('/planning/orders'),
     },
     [id, tab],
-    { enabled: !lotOpen },
   );
 
   if (q.isLoading) return <Spinner />;
@@ -81,7 +82,7 @@ export function OrderFilePage() {
   const steps = [
     { label: 'Order', done: Number(order.totalMt) > 0, value: `${formatAmount(order.totalMt, 3)} MT`, tab: 'lots' },
     { label: 'Lots planned', done: planned, value: p.lots ? `${p.lots} lot(s)` : 'not yet', tab: 'plan' },
-    { label: 'Packaging', done: p.packagingLines > 0 && p.packagingToOrder === 0, value: p.packagingLines ? (p.packagingToOrder ? `${p.packagingToOrder} to order` : 'ordered') : 'not yet', tab: 'plan' },
+    { label: 'Packaging', done: p.packagingLines > 0 && p.packagingToOrder === 0, value: p.packagingLines ? (p.packagingToOrder ? `${p.packagingToOrder} to order` : 'ordered') : 'not yet', tab: 'packaging' },
     { label: 'Shipped', done: p.lots > 0 && p.shipped === p.lots, value: `${p.shipped} / ${p.lots}`, tab: 'lots' },
     { label: 'Documents', done: p.docsNeeded > 0 && p.docsDone >= p.docsNeeded, value: `${p.docsDone} / ${p.docsNeeded}`, tab: 'documents' },
     { label: 'Payment', done: p.invoiced > 0 && p.received + 0.5 >= p.invoiced, value: p.invoiced ? `${formatAmount(String(p.received), 0)} / ${formatAmount(String(p.invoiced), 0)}` : '—', tab: 'money' },
@@ -92,7 +93,7 @@ export function OrderFilePage() {
       <PageHeader
         title={
           <span className="flex flex-wrap items-center gap-2">
-            <button type="button" tabIndex={-1} onClick={() => navigate('/orders')} className="rounded p-0.5 text-slate-400 hover:bg-slate-100" aria-label="All orders">
+            <button type="button" tabIndex={-1} onClick={() => navigate('/planning/orders')} className="rounded p-0.5 text-slate-400 hover:bg-slate-100" aria-label="All orders">
               <ArrowLeft className="size-4" />
             </button>
             <span className="font-mono">{order.number}</span>
@@ -104,6 +105,12 @@ export function OrderFilePage() {
           <>
             <Button icon={<Pencil className="size-3.5" />} onClick={() => navigate(`/d/proformaInvoices/${id}`)}>
               Edit / print order
+            </Button>
+            <Button icon={<Boxes className="size-3.5" />} onClick={() => go('plan')}>
+              Plan
+            </Button>
+            <Button icon={<Package className="size-3.5" />} onClick={() => go('packaging')}>
+              Packaging
             </Button>
             {canUpload && (
               <Button variant="primary" icon={<FileUp className="size-3.5" />} onClick={() => choose({ orderId: id })} shortcut="alt+u">
@@ -120,7 +127,7 @@ export function OrderFilePage() {
         <ol className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           {steps.map((s, i) => (
             <li key={s.label}>
-              <button type="button" onClick={() => setTab(s.tab)} className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left ${s.done ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+              <button type="button" onClick={() => go(s.tab)} className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left ${s.done ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
                 <span className={`flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${s.done ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'}`}>{s.done ? <Check className="size-3" /> : i + 1}</span>
                 <span className="min-w-0">
                   <span className="block truncate text-[12px] font-medium text-slate-800">{s.label}</span>
@@ -135,7 +142,7 @@ export function OrderFilePage() {
           <Chip tone={step.tone}>{step.label}</Chip>
           <span className="text-slate-600">{step.help}</span>
           {p.next !== 'DONE' && p.next !== 'CANCELLED' && (
-            <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => setTab(step.tab)}>
+            <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => go(step.tab)}>
               Go there →
             </button>
           )}
@@ -156,47 +163,30 @@ export function OrderFilePage() {
           <button key={t.key} role="tab" aria-selected={tab === t.key} title={`Alt+${i + 1}`} onClick={() => setTab(t.key)} className={`-mb-px border-b-2 px-3 py-2 text-[13px] font-medium ${tab === t.key ? 'border-brand-700 text-brand-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
             {t.label}
             {t.key === 'lots' && lots.length > 0 && <span className="ml-1 text-[11.5px] text-slate-400">{lots.length}</span>}
-            {t.key === 'documents' && folders.toReview.length > 0 && <span className="ml-1.5 rounded-full bg-amber-500 px-1.5 text-[11px] text-white">{folders.toReview.length}</span>}
+            {t.key === 'papers' && folders.toReview.length > 0 && <span className="ml-1.5 rounded-full bg-amber-500 px-1.5 text-[11px] text-white">{folders.toReview.length}</span>}
           </button>
         ))}
-        <span className="ml-auto self-center text-[11.5px] text-slate-400 max-md:hidden">Alt+1–5 tabs · Esc all orders</span>
+        <span className="ml-auto self-center text-[11.5px] text-slate-400 max-md:hidden">Alt+1–4 tabs · Esc all orders</span>
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto bg-slate-50 p-3 sm:p-5">
-        {tab === 'lots' && <Lots lots={lots} onOpen={setLotOpen} onPlan={() => setTab('plan')} />}
-        {tab === 'documents' && <Documents data={q.data} orderId={id} onUpload={canUpload ? choose : undefined} onLot={setLotOpen} />}
-        {tab === 'plan' && <AutoPlanPanel piId={id} onChanged={refresh} />}
+        {tab === 'lots' && <Lots lots={lots} onOpen={openLot} onPlan={() => go('plan')} onDocs={(lotId) => navigate(`/planning/documents/${lotId}`)} />}
+        {tab === 'papers' && <Documents data={q.data} orderId={id} onUpload={canUpload ? choose : undefined} onAllDocs={() => go('documents')} />}
         {tab === 'purchases' && <Purchases data={q.data} orderId={id} onChanged={refresh} />}
         {tab === 'money' && <Money data={q.data} />}
       </div>
-      {lotOpen && (
-        <LotModal
-          id={lotOpen}
-          onClose={() => {
-            setLotOpen(null);
-            refresh();
-          }}
-        />
-      )}
     </div>
   );
 }
 
-function Lots({ lots, onOpen, onPlan }: { lots: OrderLot[]; onOpen: (id: string) => void; onPlan: () => void }) {
-  const [open, setOpen] = useState<Set<string>>(new Set());
+function Lots({ lots, onOpen, onPlan, onDocs }: { lots: OrderLot[]; onOpen: (id: string) => void; onPlan: () => void; onDocs: (id: string) => void }) {
   const [sel, setSel] = useState(0);
-  const toggle = (id: string) =>
-    setOpen((o) => {
-      const n = new Set(o);
-      if (!n.delete(id)) n.add(id);
-      return n;
-    });
   useHotkeys(
     {
       arrowdown: () => setSel((i) => Math.min(i + 1, lots.length - 1)),
       arrowup: () => setSel((i) => Math.max(i - 1, 0)),
-      'enter, arrowright, arrowleft': () => lots[sel] && toggle(lots[sel].id),
-      'alt+o': () => lots[sel] && onOpen(lots[sel].id),
+      'enter, arrowright': () => lots[sel] && onOpen(lots[sel].id),
+      'alt+d': () => lots[sel] && onDocs(lots[sel].id),
     },
     [lots, sel],
   );
@@ -205,7 +195,7 @@ function Lots({ lots, onOpen, onPlan }: { lots: OrderLot[]; onOpen: (id: string)
       <Card className="p-8 text-center text-[13px] text-slate-500">
         This order has no lots yet.{' '}
         <button type="button" className="font-medium text-brand-700 underline" onClick={onPlan}>
-          Plan them automatically
+          Plan them
         </button>
       </Card>
     );
@@ -215,71 +205,44 @@ function Lots({ lots, onOpen, onPlan }: { lots: OrderLot[]; onOpen: (id: string)
       {lots.map((l, i) => {
         const required = l.checklist.filter((c) => c.required);
         const done = required.filter((c) => c.status !== 'PENDING').length;
-        const expanded = open.has(l.id);
+        const ports = [...new Set(l.lines.map((x) => x.portName).filter(Boolean))].join(', ');
         return (
           <section key={l.id} className={`overflow-hidden rounded-lg border bg-white ${i === sel ? 'border-brand-600 ring-2 ring-brand-600/20' : 'border-slate-200'}`}>
-            <button
-              type="button"
-              aria-expanded={expanded}
-              onClick={() => {
-                setSel(i);
-                toggle(l.id);
-              }}
-              className="grid w-full grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left text-[13px] hover:bg-slate-50 md:grid-cols-[auto_130px_150px_170px_1fr_110px]"
-            >
-              {expanded ? <ChevronDown className="size-4 text-slate-500" /> : <ChevronRight className="size-4 text-slate-400" />}
-              <span className="font-semibold text-slate-900">
-                Lot {l.lotNo} <Chip tone={l.status === 'SHIPPED' ? 'green' : l.status === 'CANCELLED' ? 'red' : l.status === 'IN_PROGRESS' ? 'blue' : 'slate'}>{l.status.toLowerCase().replace('_', ' ')}</Chip>
-              </span>
-              <span className="tabular-nums max-md:col-start-2">
-                {formatAmount(l.quantityMt, 3)} MT · {l.containerCount} × 20'
-              </span>
-              <span className="text-slate-600 max-md:col-start-2">{l.period ?? `ship ${day(l.targetShipDate)}`}</span>
-              <span className="truncate text-slate-500 max-md:col-start-2">{[l.invoiceNumber, l.blNumber && `BL ${l.blNumber}`, l.vessel].filter(Boolean).join(' · ') || 'not booked yet'}</span>
-              <span className={`text-right text-[12.5px] max-md:col-start-2 max-md:text-left ${done === required.length ? 'text-emerald-700' : 'text-slate-600'}`}>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-[13px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSel(i);
+                  onOpen(l.id);
+                }}
+                className="grid min-w-0 flex-1 grid-cols-[1fr] items-center gap-x-3 gap-y-1 text-left hover:text-brand-800 md:grid-cols-[150px_150px_150px_1fr]"
+              >
+                <span className="font-semibold text-slate-900">
+                  Lot {l.lotNo} <Chip tone={l.status === 'SHIPPED' ? 'green' : l.status === 'CANCELLED' ? 'red' : l.status === 'IN_PROGRESS' ? 'blue' : 'slate'}>{l.status.toLowerCase().replace('_', ' ')}</Chip>
+                </span>
+                <span className="tabular-nums">
+                  {formatAmount(l.quantityMt, 3)} MT · {l.containerCount} × 20'
+                </span>
+                <span className="text-slate-600">{l.period ?? `ship ${day(l.targetShipDate)}`}</span>
+                <span className="truncate text-slate-500">{[ports, l.invoiceNumber, l.blNumber && `BL ${l.blNumber}`, l.vessel].filter(Boolean).join(' · ') || 'not booked yet'}</span>
+              </button>
+              <button type="button" onClick={() => onDocs(l.id)} className={`rounded border px-2 py-0.5 text-[12px] font-medium hover:bg-slate-50 ${done === required.length ? 'border-emerald-300 text-emerald-700' : 'border-slate-300 text-slate-600'}`} title="Documents of this lot / invoice (Alt+D)">
                 documents {done}/{required.length}
-              </span>
-            </button>
-            {expanded && (
-              <div className="space-y-3 border-t border-slate-200 bg-slate-50 p-3 text-[12.5px]">
-                {l.lines.length > 0 && (
-                  <table className="w-full rounded border border-slate-200 bg-white">
-                    <tbody>
-                      {l.lines.map((x) => (
-                        <tr key={x.id} className="border-t border-slate-100 first:border-t-0">
-                          <td className="px-2.5 py-1">{x.portName ?? '—'}</td>
-                          <td className="px-2.5 py-1">{x.label}</td>
-                          <td className="px-2.5 py-1 text-right tabular-nums">{Number(x.quantityMt)} MT</td>
-                          <td className="px-2.5 py-1 text-right tabular-nums">{x.bags.toLocaleString('en-IN')} bags</td>
-                          <td className="px-2.5 py-1 text-right tabular-nums">{x.containers} ct</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-                <div className="flex flex-wrap gap-1.5">
-                  {l.checklist.map((c) => (
-                    <Chip key={c.kind} tone={c.status === 'RECEIVED' ? 'green' : c.status === 'NOT_NEEDED' ? 'slate' : 'amber'}>
-                      {c.status === 'RECEIVED' ? '✓ ' : ''}
-                      {c.label}
-                    </Chip>
-                  ))}
-                </div>
-                <Button variant="primary" onClick={() => onOpen(l.id)} shortcut="alt+o">
-                  Open lot (booking, BL, documents)
-                </Button>
-              </div>
-            )}
+              </button>
+              <button type="button" onClick={() => onOpen(l.id)} className="flex items-center gap-0.5 text-[12.5px] font-medium text-brand-700 hover:underline">
+                Open <ChevronRight className="size-3.5" />
+              </button>
+            </div>
           </section>
         );
       })}
-      <div className="text-[12px] text-slate-400 max-md:hidden">↑ ↓ choose a lot · Enter open / close · Alt+O booking, BL and documents of the lot</div>
+      <div className="text-[12px] text-slate-400 max-md:hidden">↑ ↓ choose a lot · Enter open the lot (pipeline, booking, BL) · Alt+D its documents</div>
     </div>
   );
 }
 
 /** Folders: first what needs checking, then the order's own papers, then one folder per lot. */
-function Documents({ data, orderId, onUpload, onLot }: { data: OrderFile; orderId: string; onUpload?: (t: { orderId?: string; shipmentId?: string }) => void; onLot: (id: string) => void }) {
+function Documents({ data, orderId, onUpload, onAllDocs }: { data: OrderFile; orderId: string; onUpload?: (t: { orderId?: string; shipmentId?: string }) => void; onAllDocs: () => void }) {
   const { folders, lots, vendorPos } = data;
   const orderFiles = folders.orderPapers.length + folders.documents.length;
   return (
@@ -306,62 +269,21 @@ function Documents({ data, orderId, onUpload, onLot }: { data: OrderFile; orderI
           <FileList files={folders.purchaseInvoices} />
         </FolderBox>
       )}
-      {lots.map((l) => {
-        const missing = l.checklist.filter((c) => c.required && c.status === 'PENDING');
-        const need = l.checklist.filter((c) => c.required).length;
-        // documents ticked by hand with a file attached, besides what came through the inbox
-        const inboxFiles = new Set(l.files.map((f) => f.fileId));
-        const attached = l.checklist.filter((c) => c.fileId && !inboxFiles.has(c.fileId));
-        return (
-          <FolderBox
-            key={l.id}
-            title={`Lot ${l.lotNo} — ${Number(l.quantityMt)} MT${l.invoiceNumber ? ` · ${l.invoiceNumber}` : ''}`}
-            count={`${need - missing.length}/${need} documents`}
-            tone={missing.length === 0 ? 'green' : 'slate'}
-            action={
-              <>
-                <Button onClick={() => onLot(l.id)}>Checklist</Button>
-                {onUpload && (
-                  <Button icon={<FileUp className="size-3.5" />} onClick={() => onUpload({ shipmentId: l.id })}>
-                    Upload here
-                  </Button>
-                )}
-              </>
-            }
-          >
-            <FileList files={l.files} />
-            {attached.length > 0 && (
-              <ul className="divide-y divide-slate-100 border-t border-slate-100">
-                {attached.map((c) => (
-                  <li key={c.kind} className="flex items-center gap-3 px-3 py-1.5 text-[13px]">
-                    <FileText className="size-4 text-slate-400" />
-                    <a className="text-brand-700 hover:underline" href={`/api/files/${c.fileId}`} target="_blank" rel="noreferrer">
-                      {c.label}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <MadeList docs={l.documents} />
-            {missing.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-3 py-2 text-[12px] text-slate-500">
-                Still missing:
-                {missing.map((c) => (
-                  <Chip key={c.kind} tone="amber">
-                    {c.label}
-                  </Chip>
-                ))}
-              </div>
-            )}
-          </FolderBox>
-        );
-      })}
-      {!lots.length && <Empty>Lot folders appear once the lots are planned.</Empty>}
+      {lots.length > 0 && (
+        <Card className="flex flex-wrap items-center gap-2 p-3 text-[13px] text-slate-600">
+          <FolderOpen className="size-4 text-amber-500" />
+          The documents of each lot and its invoice ({lots.length} lot{lots.length === 1 ? '' : 's'}) are kept in Invoice documents.
+          <button type="button" className="font-medium text-brand-700 hover:underline" onClick={onAllDocs}>
+            Open them →
+          </button>
+        </Card>
+      )}
+
     </div>
   );
 }
 
-function FolderBox({ title, count, tone = 'slate', action, defaultOpen = false, children }: { title: string; count: string; tone?: 'slate' | 'amber' | 'green'; action?: ReactNode; defaultOpen?: boolean; children: ReactNode }) {
+export function FolderBox({ title, count, tone = 'slate', action, defaultOpen = false, children }: { title: string; count: string; tone?: 'slate' | 'amber' | 'green'; action?: ReactNode; defaultOpen?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -378,9 +300,9 @@ function FolderBox({ title, count, tone = 'slate', action, defaultOpen = false, 
   );
 }
 
-const Empty = ({ children }: { children: ReactNode }) => <div className="px-3 py-3 text-[12.5px] text-slate-400">{children}</div>;
+export const Empty = ({ children }: { children: ReactNode }) => <div className="px-3 py-3 text-[12.5px] text-slate-400">{children}</div>;
 
-function FileList({ files, lots }: { files: FileRef[]; lots?: OrderLot[] }) {
+export function FileList({ files, lots }: { files: FileRef[]; lots?: OrderLot[] }) {
   if (!files.length) return null;
   return (
     <ul className="divide-y divide-slate-100">
@@ -405,7 +327,7 @@ function FileList({ files, lots }: { files: FileRef[]; lots?: OrderLot[] }) {
   );
 }
 
-function MadeList({ docs }: { docs: MadeDoc[] }) {
+export function MadeList({ docs }: { docs: MadeDoc[] }) {
   if (!docs.length) return null;
   return (
     <ul className="divide-y divide-slate-100 border-t border-slate-100">
@@ -418,16 +340,31 @@ function MadeList({ docs }: { docs: MadeDoc[] }) {
           </Link>
           <span className="text-slate-500">{day(d.date)}</span>
           <Chip>{d.status.toLowerCase()}</Chip>
-          <a className="ml-auto text-[12px] font-medium text-slate-600 hover:underline" href={`/api/documents/${d.key}/${d.id}/pdf`} target="_blank" rel="noreferrer">
-            PDF
-          </a>
+          <span className="ml-auto flex flex-wrap gap-3 text-[12px] font-medium">
+            <a className="text-slate-600 hover:underline" href={`/api/documents/${d.key}/${d.id}/pdf`} target="_blank" rel="noreferrer">
+              PDF
+            </a>
+            {d.key === 'commercialInvoices' && (
+              <>
+                <a className="text-slate-600 hover:underline" href={`/api/documents/${d.key}/${d.id}/packing-list.pdf`} target="_blank" rel="noreferrer">
+                  Packing list
+                </a>
+                <a className="text-slate-600 hover:underline" href={`/api/documents/${d.key}/${d.id}/excel`}>
+                  Invoice Excel
+                </a>
+                <a className="text-slate-600 hover:underline" href={`/api/documents/${d.key}/${d.id}/packing-list.xlsx`}>
+                  Packing list Excel
+                </a>
+              </>
+            )}
+          </span>
         </li>
       ))}
     </ul>
   );
 }
 
-function PoList({ pos }: { pos: OrderFile['vendorPos'] }) {
+export function PoList({ pos }: { pos: OrderFile['vendorPos'] }) {
   return (
     <ul className="divide-y divide-slate-100">
       {pos.map((v) => (
@@ -451,7 +388,7 @@ function PoList({ pos }: { pos: OrderFile['vendorPos'] }) {
 }
 
 /** Buying for this order: our purchase orders in one block, the suppliers' invoices in another. */
-function Purchases({ data, orderId, onChanged }: { data: OrderFile; orderId: string; onChanged: () => void }) {
+export function Purchases({ data, orderId, onChanged }: { data: OrderFile; orderId: string; onChanged: () => void }) {
   const { can } = useSession();
   const [adding, setAdding] = useState<'po' | 'bill' | null>(null);
   const [edit, setEdit] = useState<PurchaseInvoiceRow | null>(null);
@@ -502,7 +439,7 @@ function Purchases({ data, orderId, onChanged }: { data: OrderFile; orderId: str
   );
 }
 
-function Money({ data }: { data: OrderFile }) {
+export function Money({ data }: { data: OrderFile }) {
   const { can } = useSession();
   const { freight, payments, lots, progress: p, order } = data;
   const lotNo = (id: string | null) => lots.find((l) => l.id === id)?.lotNo;

@@ -54,10 +54,10 @@ export function OrderListPage() {
       '/': () => searchRef.current?.focus(),
       arrowdown: () => setSel((i) => Math.min(i + 1, rows.length - 1)),
       arrowup: () => setSel((i) => Math.max(i - 1, 0)),
-      enter: () => rows[sel] && navigate(`/orders/${rows[sel].id}`),
+      enter: () => rows[sel] && navigate(`/planning/orders/${rows[sel].id}`),
       pagedown: () => page < pages && set({ page: String(page + 1) }),
       pageup: () => page > 1 && set({ page: String(page - 1) }),
-      'alt+u': () => navigate('/inbox'),
+      'alt+u': () => navigate('/planning/documents?tab=sort'),
       'alt+n': () => can('sales.proformaInvoices', 'create') && navigate('/d/proformaInvoices/new'),
       ...Object.fromEntries(TABS.map((t, i) => [`alt+${i + 1}`, () => set({ state: t.key, page: '' })])),
     },
@@ -68,11 +68,11 @@ export function OrderListPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="Orders"
-        subtitle="Every PO / PI is one file. Open it to see its lots, documents, packaging, freight and payments."
+        subtitle="Every buyer PO / PI with its quantity and buyer. Open one to see its lots; open a lot for its pipeline and documents."
         actions={
           <>
             {can('sales.intake', 'create') && (
-              <Button icon={<FileUp className="size-3.5" />} onClick={() => navigate('/inbox')} shortcut="alt+u">
+              <Button icon={<FileUp className="size-3.5" />} onClick={() => navigate('/planning/documents?tab=sort')} shortcut="alt+u">
                 New order from a PO document
               </Button>
             )}
@@ -97,7 +97,7 @@ export function OrderListPage() {
               if (e.key === 'ArrowDown' || e.key === 'Escape' || e.key === 'Enter') {
                 e.preventDefault();
                 e.currentTarget.blur();
-                if (e.key === 'Enter' && rows.length === 1) navigate(`/orders/${rows[0].id}`);
+                if (e.key === 'Enter' && rows.length === 1) navigate(`/planning/orders/${rows[0].id}`);
               }
             }}
             aria-label="Search orders"
@@ -118,7 +118,7 @@ export function OrderListPage() {
         ) : q.error ? (
           <ErrorBox error={q.error} />
         ) : !rows.length ? (
-          <Card className="p-8 text-center text-[13px] text-slate-500">{debounced ? 'No order matches that search.' : 'No orders here. Drop a buyer PO in the Document inbox, or make a PI.'}</Card>
+          <Card className="p-8 text-center text-[13px] text-slate-500">{debounced ? 'No order matches that search.' : 'No orders here. Upload a buyer PO in Buyer POs, or make a PI.'}</Card>
         ) : (
           <Card className="overflow-x-auto">
             <table className="w-full text-[13px]">
@@ -139,7 +139,7 @@ export function OrderListPage() {
                     <tr
                       key={r.id}
                       aria-selected={i === sel}
-                      onClick={() => navigate(`/orders/${r.id}`)}
+                      onClick={() => navigate(`/planning/orders/${r.id}`)}
                       ref={(el) => {
                         if (i === sel) el?.scrollIntoView({ block: 'nearest' });
                       }}

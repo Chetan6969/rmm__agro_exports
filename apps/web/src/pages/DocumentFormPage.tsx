@@ -354,7 +354,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
         } catch (e) {
           showError(e);
         }
-        if (!opts?.stay) navigate(`/orders/${saved.id}`, { replace: true });
+        if (!opts?.stay) navigate(`/planning/orders/${saved.id}`, { replace: true });
       } else if (isNew) {
         // created from a shipment lot: link it back so it shows on the lot + pipeline, then return there
         if (shipment && def.key === 'commercialInvoices') {
@@ -479,7 +479,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
               </Link>
             )}
             {!isNew && def.key === 'proformaInvoices' && (
-              <Button onClick={() => navigate(`/orders/${id}`)}>Order file</Button>
+              <Button onClick={() => navigate(`/planning/orders/${id}`)}>Order &amp; lots</Button>
             )}
             {!isNew && def.key === 'proformaInvoices' && can('sales.shipments', 'view') && (
               <Button icon={<Ship className="size-3.5" />} onClick={() => navigate(`/plan/${id}`)}>

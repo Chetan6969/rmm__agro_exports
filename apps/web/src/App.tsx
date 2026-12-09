@@ -1,4 +1,4 @@
-import { createBrowserRouter, RouterProvider } from 'react-router';
+import { createBrowserRouter, Navigate, RouterProvider, useLocation, useParams } from 'react-router';
 import { Layout } from './components/Layout';
 import { Spinner } from './components/ui';
 import { useSession } from './lib/session';
@@ -9,9 +9,10 @@ import { RolesPage } from './pages/admin/RolesPage';
 import { SharingPage } from './pages/admin/SharingPage';
 import { UserFormPage, UsersPage } from './pages/admin/UsersPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { InboxPage } from './pages/flow/InboxPage';
 import { InboxReviewPage } from './pages/flow/InboxReviewPage';
 import { OrderFilePage } from './pages/flow/OrderFilePage';
+import { InvoiceDocumentsPage, LotDocumentsPage } from './pages/flow/InvoiceDocumentsPage';
+import { LotPage } from './pages/flow/LotPage';
 import { BuyerPoListPage } from './pages/buyerpo/BuyerPoListPage';
 import { BuyerPoPage } from './pages/buyerpo/BuyerPoPage';
 import { BuyerPoReviewPage } from './pages/buyerpo/BuyerPoReviewPage';
@@ -63,15 +64,22 @@ const router = createBrowserRouter([
       { path: '/mis/reports', element: <ReportsPage /> },
       { path: '/reports', element: <ReportExportPage /> },
       { path: '/shipments', element: <ShipmentsPage /> },
-      { path: '/orders', element: <OrderListPage /> },
-      { path: '/orders/:id', element: <OrderFilePage /> },
+      // Planning: Buyer POs · Orders (→ lots → lot) · Invoice documents · Shipment tracker
+      { path: '/planning/orders', element: <OrderListPage /> },
+      { path: '/planning/orders/:id', element: <OrderFilePage /> },
+      { path: '/planning/orders/:id/lots/:lotId', element: <LotPage /> },
+      { path: '/planning/documents', element: <InvoiceDocumentsPage /> },
+      { path: '/planning/documents/:lotId', element: <LotDocumentsPage /> },
+      // the old Order files and Document inbox addresses lead to their new places
+      { path: '/orders', element: <Navigate to="/planning/orders" replace /> },
+      { path: '/orders/:id', element: <OldOrderLink /> },
       { path: '/buyer-pos', element: <BuyerPoListPage /> },
       { path: '/buyer-pos/review/:intakeId', element: <BuyerPoReviewPage /> },
       { path: '/buyer-pos/:id', element: <BuyerPoPage /> },
       { path: '/buyer-pos/:id/plan', element: <BuyerPoPlanPage /> },
       { path: '/buyer-pos/:id/packaging', element: <BuyerPoPackagingPage /> },
       { path: '/buyer-pos/:id/lots', element: <BuyerPoLotsPage /> },
-      { path: '/inbox', element: <InboxPage /> },
+      { path: '/inbox', element: <OldInboxLink /> },
       { path: '/inbox/:id', element: <InboxReviewPage /> },
       { path: '/tracker', element: <TrackerPage /> },
       { path: '/purchase-orders', element: <VendorPosPage /> },
@@ -106,4 +114,19 @@ export function App() {
   if (!session) return <LoginPage />;
   if (session.mustChangePassword) return <ChangePasswordPage forced />;
   return <RouterProvider router={router} />;
+}
+
+/** /orders/:id?tab=… (old Order files links) → the order in Planning → Orders. */
+function OldOrderLink() {
+  const { id = '' } = useParams();
+  const { search } = useLocation();
+  return <Navigate to={`/planning/orders/${id}${search}`} replace />;
+}
+
+/** /inbox (old Document inbox links) → Invoice documents → To sort, with the same filters. */
+function OldInboxLink() {
+  const { search } = useLocation();
+  const p = new URLSearchParams(search);
+  p.set('tab', 'sort');
+  return <Navigate to={`/planning/documents?${p.toString()}`} replace />;
 }

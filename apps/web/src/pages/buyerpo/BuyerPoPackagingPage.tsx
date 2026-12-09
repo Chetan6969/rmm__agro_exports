@@ -4,7 +4,7 @@
  */
 import { formatAmount } from '@rmm/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, Calculator, Download, FileText, PackageCheck, Pencil, Save, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Calculator, Download, FileText, PackageCheck, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
@@ -55,9 +55,12 @@ interface Data {
   vendorPos: VendorPo[];
   supplierHints: { item: string; written: string; supplierName: string | null }[];
 }
-type Edit = { supplierId?: string | null; supplierName?: string | null; rate?: string; quantity?: number };
+type Edit = { supplierId?: string | null; supplierName?: string | null; rate?: string; quantity?: number; label?: string; bags?: number; perBag?: string; freePct?: string };
+/** Pieces to buy: bags × pieces per bag, plus the spare %. */
+const packQty = (bags: number, perBag: string | number, freePct: string | number) => Math.round(bags * num(perBag) * (1 + num(freePct) / 100) - 1e-9);
 
-const cell = 'w-24 rounded-md border border-slate-300 px-2 py-1 text-right text-[13px] tabular-nums focus:border-emerald-500 focus:outline-none';
+const box = 'rounded-md border border-slate-300 px-2 py-1 text-right text-[13px] tabular-nums focus:border-emerald-500 focus:outline-none';
+const cell = `w-24 ${box}`;
 
 export function BuyerPoPackagingPage() {
   const { id = '' } = useParams();
@@ -69,6 +72,7 @@ export function BuyerPoPackagingPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [editing, setEditing] = useState<VendorPo | null>(null);
+  const [adding, setAdding] = useState<{ packingName: string; label: string; bags: string; perBag: string; freePct: string; quantity: string } | null>(null);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['planning', id] });
     void qc.invalidateQueries({ queryKey: ['order-file', id] });
@@ -83,14 +87,64 @@ export function BuyerPoPackagingPage() {
   const ready = toOrder.filter((i) => i.supplierId);
   const suppliers = new Set(ready.map((i) => i.supplierId)).size;
   const planned = d.lots.filter((l) => l.status !== 'CANCELLED').length;
-  const edit = (i: Item, patch: Edit) => setEdits((e) => ({ ...e, [i.id]: { ...e[i.id], ...patch } }));
+  const edit = (i: Item, patch: Edit) =>
+    setEdits((e) => {
+      const next = { ...e[i.id], ...patch };
+      if (patch.quantity === undefined && (patch.bags !== undefined || patch.perBag !== undefined || patch.freePct !== undefined)) {
+        const cur = { ...i, ...next };
+        next.quantity = packQty(cur.bags, cur.perBag, cur.freePct);
+      }
+      return { ...e, [i.id]: next };
+    });
+  const addItem = async () => {
+    if (!adding) return;
+    setBusy('Adding…');
+    try {
+      const bags = Math.round(num(adding.bags));
+      await api.post(`/planning/${id}/packaging-items`, { label: adding.label, packingName: adding.packingName, bags, perBag: adding.perBag || '1', freePct: adding.freePct || '0', ...(adding.quantity ? { quantity: Math.round(num(adding.quantity)) } : {}) });
+      toast.success(`${adding.label} added`);
+      setAdding(null);
+      refresh();
+    } catch (e) {
+      showError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const removeItem = async (i: Item) => {
+    if (!window.confirm(`Remove "${i.label}" from the packaging list?`)) return;
+    try {
+      await api.del(`/packaging-items/${i.id}`);
+      setEdits((e) => {
+        const n = { ...e };
+        delete n[i.id];
+        return n;
+      });
+      toast.success(`${i.label} removed`);
+      refresh();
+    } catch (e) {
+      showError(e);
+    }
+  };
+  const deletePo = async (v: VendorPo) => {
+    if (!window.confirm(`Delete purchase order ${v.number}? Its lines come back here to change and order again.`)) return;
+    try {
+      await api.del(`/vendor-pos/${v.id}`, { reason: 'Deleted from packaging to change it' });
+      toast.success(`Purchase order ${v.number} deleted`);
+      refresh();
+    } catch (e) {
+      showError(e);
+    }
+  };
 
   const saveEdits = async () => {
     if (!dirty) return true;
     setBusy('Saving…');
     try {
       for (const [itemId, e] of Object.entries(edits)) {
-        await api.put(`/packaging-items/${itemId}`, { ...(e.supplierId !== undefined ? { supplierId: e.supplierId } : {}), ...(e.rate !== undefined ? { rate: e.rate } : {}), ...(e.quantity !== undefined ? { quantity: e.quantity } : {}) });
+        const { supplierName: _n, ...body } = e;
+        void _n;
+        await api.put(`/packaging-items/${itemId}`, body);
       }
       setEdits({});
       toast.success('Packaging saved');
@@ -134,7 +188,7 @@ export function BuyerPoPackagingPage() {
   return (
     // the layout does not scroll: each page scrolls itself
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
+      <div className="mx-auto max-w-7xl space-y-4 p-4 md:p-6">
         <div className="flex flex-wrap items-start gap-3">
           <button type="button" onClick={() => navigate(`/buyer-pos/${id}`)} className="mt-1 rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="Back to the Buyer PO">
             <ArrowLeft className="size-4" />
@@ -193,39 +247,73 @@ export function BuyerPoPackagingPage() {
 
         {packs.map((p) => (
           <Card key={p} className="overflow-x-auto p-0">
-            <div className="border-b border-slate-200 px-4 py-2.5 text-[13px] font-semibold text-slate-800">{p}</div>
+            <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2.5 text-[13px] font-semibold text-slate-800">
+              {p}
+              <span className="ml-auto">
+                <Button onClick={() => setAdding({ packingName: p, label: '', bags: String(items.find((x) => x.packingName === p)?.bags ?? ''), perBag: '1', freePct: String(freePct), quantity: '' })}>
+                  <Plus className="size-3.5" /> Add item
+                </Button>
+              </span>
+            </div>
             <table className="w-full text-[13px]">
               <thead className="bg-slate-50 text-[12px] text-slate-500">
                 <tr>
                   <th className="px-4 py-2 text-left">Item</th>
-                  <th className="px-3 py-2 text-right">Needed</th>
-                  <th className="px-3 py-2 text-right">To order (+{num(items[0]?.freePct)}%)</th>
+                  <th className="px-2 py-2 text-right">Bags</th>
+                  <th className="px-2 py-2 text-right">Per bag</th>
+                  <th className="px-2 py-2 text-right">Spare %</th>
+                  <th className="px-3 py-2 text-right">To order</th>
                   <th className="px-3 py-2 text-left">Supplier</th>
                   <th className="px-3 py-2 text-right">Rate (Rs.)</th>
                   <th className="px-3 py-2 text-right">Amount (Rs.)</th>
                   <th className="px-4 py-2 text-left">Status</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
                 {items
                   .filter((i) => i.packingName === p)
                   .map((i) => {
-                    const needed = Math.round(i.quantity / (1 + num(i.freePct) / 100));
                     const open = i.status === 'TO_ORDER';
+                    const po = d.vendorPos.find((v) => v.id === i.vendorPoId);
                     const changed = !!edits[i.id];
                     return (
                       <tr key={i.id} className={`border-t border-slate-100 ${changed ? 'bg-amber-50/60' : ''}`}>
-                        <td className="px-4 py-1.5 font-medium">{i.label}</td>
-                        <td className="px-3 py-1.5 text-right text-slate-500 tabular-nums">{needed.toLocaleString('en-IN')}</td>
-                        <td className="px-3 py-1.5 text-right">
-                          {open ? <input className={cell} value={i.quantity} onChange={(e) => edit(i, { quantity: Math.round(num(e.target.value)) })} /> : <span className="font-semibold tabular-nums">{i.quantity.toLocaleString('en-IN')}</span>}
+                        <td className="px-4 py-1.5 font-medium">
+                          {open ? <input className="w-44 rounded-md border border-slate-300 px-2 py-1 text-[13px] focus:border-emerald-500 focus:outline-none" value={i.label} onChange={(e) => edit(i, { label: e.target.value })} aria-label="Item" /> : i.label}
                         </td>
-                        <td className="min-w-56 px-3 py-1.5">
+                        <td className="px-2 py-1.5 text-right">{open ? <input className={`${box} w-20`} value={i.bags} onChange={(e) => edit(i, { bags: Math.round(num(e.target.value)) })} aria-label="Bags" /> : <span className="tabular-nums text-slate-500">{i.bags.toLocaleString('en-IN')}</span>}</td>
+                        <td className="px-2 py-1.5 text-right">{open ? <input className={`${box} w-16`} value={i.perBag} onChange={(e) => edit(i, { perBag: e.target.value })} aria-label="Per bag" /> : <span className="tabular-nums text-slate-500">{num(i.perBag)}</span>}</td>
+                        <td className="px-2 py-1.5 text-right">{open ? <input className={`${box} w-14`} value={i.freePct} onChange={(e) => edit(i, { freePct: e.target.value })} aria-label="Spare %" /> : <span className="tabular-nums text-slate-500">{num(i.freePct)}%</span>}</td>
+                        <td className="px-3 py-1.5 text-right">
+                          {open ? <input className={`${box} w-20`} value={i.quantity} onChange={(e) => edit(i, { quantity: Math.round(num(e.target.value)) })} /> : <span className="font-semibold tabular-nums">{i.quantity.toLocaleString('en-IN')}</span>}
+                        </td>
+                        <td className="min-w-44 px-3 py-1.5">
                           {open ? <RefSelect entity="suppliers" value={i.supplierId} label={i.supplierName} allowCreate onChange={(sid, label) => edit(i, { supplierId: sid, supplierName: label })} placeholder="Choose supplier…" /> : i.supplierName}
                         </td>
-                        <td className="px-3 py-1.5 text-right">{open ? <input className={cell} value={i.rate ?? ''} onChange={(e) => edit(i, { rate: e.target.value })} /> : (i.rate ?? '—')}</td>
+                        <td className="px-3 py-1.5 text-right">{open ? <input className={`${box} w-20`} value={i.rate ?? ''} onChange={(e) => edit(i, { rate: e.target.value })} /> : (i.rate ?? '—')}</td>
                         <td className="px-3 py-1.5 text-right tabular-nums">{i.rate ? formatAmount(String(i.quantity * num(i.rate)), 2) : '—'}</td>
-                        <td className="px-4 py-1.5">{open ? <Badge tone="amber">To order</Badge> : <Badge tone="green">Ordered</Badge>}</td>
+                        <td className="px-4 py-1.5 whitespace-nowrap">
+                          {open ? (
+                            <Badge tone="amber">To order</Badge>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5">
+                              <Badge tone="green">On {po?.number ?? 'PO'}</Badge>
+                              {po && (
+                                <button type="button" className="text-[12px] font-medium text-slate-600 hover:underline" onClick={() => setEditing(po)}>
+                                  change
+                                </button>
+                              )}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-1.5 text-right">
+                          {open && (
+                            <button type="button" onClick={() => void removeItem(i)} className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={`Remove ${i.label}`}>
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          )}
+                        </td>
                       </tr>
                     );
                   })}
@@ -233,6 +321,57 @@ export function BuyerPoPackagingPage() {
             </table>
           </Card>
         ))}
+
+        {planned > 0 && (
+          <div className="flex justify-end">
+            <Button onClick={() => setAdding({ packingName: packs[0] ?? '', label: '', bags: '', perBag: '1', freePct: String(freePct), quantity: '' })}>
+              <Plus className="size-3.5" /> Add an item by hand
+            </Button>
+          </div>
+        )}
+        {adding && (
+          <Card className="space-y-3 p-4">
+            <div className="text-[13px] font-semibold text-slate-800">Add a packaging item</div>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="block text-[12px] font-medium text-slate-600">
+                Item
+                <input autoFocus className="mt-1 block w-56 rounded-md border border-slate-300 px-2 py-1 text-[13px]" placeholder="e.g. Pallet, stitching thread" value={adding.label} onChange={(e) => setAdding({ ...adding, label: e.target.value })} />
+              </label>
+              <label className="block text-[12px] font-medium text-slate-600">
+                For packing
+                <input list="pack-names" className="mt-1 block w-64 rounded-md border border-slate-300 px-2 py-1 text-[13px]" value={adding.packingName} onChange={(e) => setAdding({ ...adding, packingName: e.target.value })} />
+                <datalist id="pack-names">
+                  {packs.map((x) => (
+                    <option key={x} value={x} />
+                  ))}
+                </datalist>
+              </label>
+              <label className="block text-[12px] font-medium text-slate-600">
+                Bags
+                <input className={`mt-1 block ${cell}`} value={adding.bags} onChange={(e) => setAdding({ ...adding, bags: e.target.value })} />
+              </label>
+              <label className="block text-[12px] font-medium text-slate-600">
+                Per bag
+                <input className={`mt-1 block ${box} w-16`} value={adding.perBag} onChange={(e) => setAdding({ ...adding, perBag: e.target.value })} />
+              </label>
+              <label className="block text-[12px] font-medium text-slate-600">
+                Spare %
+                <input className={`mt-1 block ${box} w-16`} value={adding.freePct} onChange={(e) => setAdding({ ...adding, freePct: e.target.value })} />
+              </label>
+              <label className="block text-[12px] font-medium text-slate-600">
+                To order
+                <input className={`mt-1 block ${cell}`} placeholder={String(packQty(Math.round(num(adding.bags)), adding.perBag || 1, adding.freePct || 0))} value={adding.quantity} onChange={(e) => setAdding({ ...adding, quantity: e.target.value })} />
+              </label>
+              <Button variant="primary" onClick={() => void addItem()} disabled={!adding.label.trim() || !adding.packingName.trim() || !!busy}>
+                Add
+              </Button>
+              <Button variant="ghost" onClick={() => setAdding(null)}>
+                Cancel
+              </Button>
+            </div>
+            <p className="text-[12px] text-slate-500">Items added by hand stay when the packaging is worked out again.</p>
+          </Card>
+        )}
 
         {items.length > 0 && (
           <Card className="flex flex-wrap items-center gap-3 p-4">
@@ -268,6 +407,11 @@ export function BuyerPoPackagingPage() {
                         <button type="button" onClick={() => setEditing(v)} className="inline-flex items-center gap-1 font-medium text-slate-700 hover:underline">
                           <Pencil className="size-3.5" /> Edit
                         </button>
+                        {(v.status === 'DRAFT' || v.status === 'CANCELLED') && (
+                          <button type="button" onClick={() => void deletePo(v)} className="inline-flex items-center gap-1 font-medium text-red-600 hover:underline">
+                            <Trash2 className="size-3.5" /> Delete
+                          </button>
+                        )}
                         <a href={`/api/vendor-pos/${v.id}/pdf`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline">
                           <FileText className="size-3.5" /> Open PDF
                         </a>
@@ -390,6 +534,13 @@ function VendorPoEdit({ po, onClose, onSaved }: { po: VendorPo; onClose: () => v
                 </td>
               </tr>
             ))}
+            <tr>
+              <td colSpan={6} className="py-1">
+                <button type="button" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-emerald-700 hover:underline" onClick={() => setLines((ls) => [...ls, { description: '', quantity: 0, unit: 'Nos', rate: '' }])}>
+                  <Plus className="size-3.5" /> Add a line
+                </button>
+              </td>
+            </tr>
           </tbody>
           <tfoot>
             <tr className="border-t-2 border-slate-200 font-semibold">

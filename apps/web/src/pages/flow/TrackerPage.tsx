@@ -241,13 +241,13 @@ interface CheckItem {
   refNo: string | null;
   docDate: string | null;
 }
-interface LotDetail {
+export interface LotDetail {
   lot: Record<string, string | number | null>;
   lines: { id: string; label: string; portName: string | null; quantityMt: string; bags: number; containers: number }[];
   checklist: CheckItem[];
 }
 
-const TRACK_FIELDS: { key: string; label: string; type?: 'date' | 'select' }[] = [
+export const TRACK_FIELDS: { key: string; label: string; type?: 'date' | 'select' }[] = [
   { key: 'shippingLine', label: 'Shipping line' },
   { key: 'bookingNo', label: 'Booking no.' },
   { key: 'vessel', label: 'Vessel / voyage' },
@@ -311,8 +311,8 @@ export function LotModal({ id, onClose }: { id: string; onClose: () => void }) {
       footer={
         <>
           {lot && (
-            <Link to={`/plan/${String(lot.proformaInvoiceId)}`} className="mr-auto self-center text-[12.5px] text-brand-700 hover:underline">
-              Open the order's lots <ExternalLink className="inline size-3" />
+            <Link to={`/planning/orders/${String(lot.proformaInvoiceId)}/lots/${id}`} className="mr-auto self-center text-[12.5px] text-brand-700 hover:underline">
+              Open the lot page (pipeline, documents) <ExternalLink className="inline size-3" />
             </Link>
           )}
           <Button onClick={onClose} shortcut="esc">

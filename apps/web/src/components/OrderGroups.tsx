@@ -170,8 +170,8 @@ export function OrderGroups<G extends OrderGroupKey>({
                 <span className="ml-auto flex flex-wrap items-center gap-1.5">{summary(g)}</span>
               </button>
               {g.orderId && (
-                <Link to={`/orders/${g.orderId}`} className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[12px] font-medium text-slate-700 hover:border-brand-600 hover:text-brand-700">
-                  <FolderOpen className="size-3.5" /> Order file
+                <Link to={`/planning/orders/${g.orderId}`} className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[12px] font-medium text-slate-700 hover:border-brand-600 hover:text-brand-700">
+                  <FolderOpen className="size-3.5" /> Order
                 </Link>
               )}
             </div>

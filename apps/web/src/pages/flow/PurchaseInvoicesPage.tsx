@@ -86,7 +86,7 @@ export function PurchaseInvoicesPage() {
     qc.invalidateQueries({ queryKey: ['vendor-pos'] });
     qc.invalidateQueries({ queryKey: ['order-file'] });
   };
-  useHotkeys({ '/': () => searchRef.current?.focus(), 'alt+n': () => can('sales.purchaseInvoices', 'create') && setEdit('new'), 'alt+u': () => navigate('/inbox') }, []);
+  useHotkeys({ '/': () => searchRef.current?.focus(), 'alt+n': () => can('sales.purchaseInvoices', 'create') && setEdit('new'), 'alt+u': () => navigate('/planning/documents?tab=sort') }, []);
   const due = money(rows, 'totalAmount') - money(rows, 'paidAmount');
 
   return (
@@ -97,7 +97,7 @@ export function PurchaseInvoicesPage() {
         actions={
           <>
             {can('sales.intake', 'create') && (
-              <Button icon={<FileUp className="size-3.5" />} onClick={() => navigate('/inbox')} shortcut="alt+u">
+              <Button icon={<FileUp className="size-3.5" />} onClick={() => navigate('/planning/documents?tab=sort')} shortcut="alt+u">
                 Read from a scanned bill
               </Button>
             )}

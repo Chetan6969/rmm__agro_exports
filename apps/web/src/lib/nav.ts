@@ -78,8 +78,8 @@ export const NAV: NavItem[] = [
   { id: 'report-exports', label: 'Report exports', path: '/reports', group: 'Reports', perm: ['reports.export', 'view'], keywords: 'export excel pdf report invoices all companies company download spreadsheet print professional', icon: FileDown },
   // Planning (sections follow the order of this list: MIS, Planning, Sales, ...): orders, documents in, shipments tracked
   { id: 'buyer-pos', label: 'Buyer POs', path: '/buyer-pos', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'buyer po purchase order mayar upload lc letter of credit planning lots', icon: FileInput },
-  { id: 'orders', label: 'Order files (PO + PI)', path: '/orders', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'order file po pi purchase contract buyer lots documents folder status everything about one order planning', icon: FolderOpen },
-  { id: 'inbox', label: 'Document inbox', path: '/inbox', group: FLOW, perm: ['sales.intake', 'view'], keywords: 'upload scan ocr read po contract bl lading shipping bill phyto fumigation coo certificate invoice pdf excel extract planning', icon: Inbox },
+  { id: 'orders', label: 'Orders', path: '/planning/orders', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'order file po pi purchase contract buyer quantity lots lot pipeline checkpoints booking bl vessel planning', icon: FolderOpen },
+  { id: 'invoice-docs', label: 'Invoice documents', path: '/planning/documents', group: FLOW, perm: ['sales.shipments', 'view'], keywords: 'documents invoice lot folder upload scan ocr read bl lading shipping bill phyto fumigation coo certificate checklist inbox to sort planning', icon: Inbox },
   { id: 'tracker', label: 'Shipment tracker', path: '/tracker', group: FLOW, perm: ['sales.shipments', 'view'], keywords: 'track sheet bl status eta vessel booking lc payment documents checklist lots planning', icon: Radar },
   ...DOC_LIST.map((d) => ({
     id: `d-${d.key}`,

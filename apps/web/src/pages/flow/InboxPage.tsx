@@ -130,7 +130,8 @@ interface Folder {
   toReview: number;
 }
 
-export function InboxPage() {
+/** The inbox: every uploaded document, sorted into its order. `embedded` = inside Invoice documents ("To sort"), without its own title. */
+export function InboxPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { session, can } = useSession();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -181,7 +182,7 @@ export function InboxPage() {
   useHotkeys(
     {
       '/': () => searchRef.current?.focus(),
-      'alt+u': () => fileRef.current?.click(),
+      ...(embedded ? {} : { 'alt+u': () => fileRef.current?.click() }),
       ...Object.fromEntries(TABS.map((t, i) => [`alt+${i + 1}`, () => set('status', t.key || 'ALL')])),
     },
     [params],
@@ -201,7 +202,7 @@ export function InboxPage() {
         if (can('sales.intake', 'create')) void upload(e.dataTransfer.files);
       }}
     >
-      <PageHeader
+      {!embedded && <PageHeader
         title="Document inbox"
         subtitle="New documents land here and are sorted into their order. Open a folder, check each one and confirm."
         actions={
@@ -211,7 +212,17 @@ export function InboxPage() {
             </Button>
           )
         }
-      />
+      />}
+      {embedded && can('sales.intake', 'create') && (
+        <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-3 py-2 text-[12.5px] text-slate-600 sm:px-5">
+          Documents the ERP could not file by itself, and everything still to check. Open one, check what was read, pick its order and lot, and confirm.
+          <span className="ml-auto">
+            <Button icon={<FileUp className="size-3.5" />} loading={uploading} onClick={() => fileRef.current?.click()}>
+              Upload documents
+            </Button>
+          </span>
+        </div>
+      )}
       <input ref={fileRef} type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.webp,.xlsx,.xls,.docx,.doc,.txt" onChange={(e) => e.target.files && upload(e.target.files).finally(() => (e.target.value = ''))} />
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
         <div className="relative w-full max-w-xs">

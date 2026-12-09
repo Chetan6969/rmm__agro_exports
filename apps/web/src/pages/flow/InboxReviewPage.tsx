@@ -140,7 +140,7 @@ export function InboxReviewPage() {
       toast.success('Confirmed', { description: `${r.result.startsWith('order:') ? 'Order saved.' : r.result.startsWith('lot:') ? 'Lot updated.' : r.result.startsWith('purchase-invoice:') ? 'Purchase invoice entered.' : r.result.startsWith('purchase-order:') ? 'Filed with the purchase order.' : 'Filed.'}${r.learned ? ` ${r.learned} correction(s) remembered for this layout.` : ''}` });
       qc.invalidateQueries({ queryKey: ['inbox'] });
       if (nextId) navigate(`/inbox/${nextId}`);
-      else navigate('/inbox');
+      else navigate('/planning/documents?tab=sort');
     } catch (e) {
       setError(e);
     } finally {
@@ -168,7 +168,7 @@ export function InboxReviewPage() {
       const r = await api.post<{ status: string }>(`/intake/${id}/ignore`);
       toast.success(r.status === 'IGNORED' ? 'Ignored — kept in the inbox under "Ignored"' : 'Back to review');
       qc.invalidateQueries({ queryKey: ['inbox'] });
-      if (r.status === 'IGNORED') navigate(nextId ? `/inbox/${nextId}` : '/inbox');
+      if (r.status === 'IGNORED') navigate(nextId ? `/inbox/${nextId}` : '/planning/documents?tab=sort');
     } catch (e) {
       showError(e);
     }
@@ -180,7 +180,7 @@ export function InboxReviewPage() {
       'alt+i': () => ignore(),
       'alt+arrowright, alt+n': () => nextId && navigate(`/inbox/${nextId}`),
       'alt+t': () => setView((v) => (v === 'text' ? 'original' : 'text')),
-      esc: () => navigate('/inbox'),
+      esc: () => navigate('/planning/documents?tab=sort'),
     },
     [values, kind, order, lotId, nextId, item, supplier, category, poId],
     { inInputs: true },
@@ -195,7 +195,7 @@ export function InboxReviewPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
-        <button type="button" onClick={() => navigate('/inbox')} className="rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="Back to the inbox">
+        <button type="button" onClick={() => navigate('/planning/documents?tab=sort')} className="rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="Back to the inbox">
           <ArrowLeft className="size-4" />
         </button>
         <div className="min-w-0">
@@ -260,22 +260,22 @@ export function InboxReviewPage() {
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-[13px] text-emerald-800">
                   Confirmed.{' '}
                   {item.result?.startsWith('order:') && (
-                    <Link className="font-medium underline" to={`/orders/${item.result.slice(6)}`}>
+                    <Link className="font-medium underline" to={`/planning/orders/${item.result.slice(6)}`}>
                       Open the order file
                     </Link>
                   )}
                   {item.result?.startsWith('purchase-invoice:') && (
-                    <Link className="font-medium underline" to={item.orderId ? `/orders/${item.orderId}?tab=purchases` : '/purchase-invoices'}>
+                    <Link className="font-medium underline" to={item.orderId ? `/planning/orders/${item.orderId}?tab=purchases` : '/purchase-invoices'}>
                       Open the purchase invoice
                     </Link>
                   )}
                   {item.result?.startsWith('purchase-order:') && (
-                    <Link className="font-medium underline" to={item.orderId ? `/orders/${item.orderId}?tab=purchases` : '/purchase-orders'}>
+                    <Link className="font-medium underline" to={item.orderId ? `/planning/orders/${item.orderId}?tab=purchases` : '/purchase-orders'}>
                       Open the purchase order
                     </Link>
                   )}
                   {item.result?.startsWith('lot:') && item.orderId && (
-                    <Link className="font-medium underline" to={`/orders/${item.orderId}?tab=documents`}>
+                    <Link className="font-medium underline" to={`/planning/documents?order=${item.orderId}`}>
                       Open the order file
                     </Link>
                   )}
@@ -485,7 +485,7 @@ export function InboxReviewPage() {
         onConfirm={async (reason) => {
           await api.del(`/intake/${id}`, { reason });
           qc.invalidateQueries({ queryKey: ['inbox'] });
-          navigate('/inbox');
+          navigate('/planning/documents?tab=sort');
         }}
       />
     </div>
