@@ -59,6 +59,9 @@ export const FREIGHT = 'Freight quotations';
 export const FLOW = 'Planning';
 export const PURCHASE = 'Purchases';
 const FREIGHT_MASTERS = ['freightContacts', 'mailTemplates'];
+// Old certificate system (certificate documents + templates + self sealing), replaced by Certificate sets: kept in the data, removed from the menu.
+const HIDDEN_DOCS = ['certificates', 'selfSealings'];
+const HIDDEN_MASTERS = ['certificateTemplates'];
 
 const DOC_ICONS: Record<string, LucideIcon> = { proformaInvoices: FileSignature, productionOrders: Factory, commercialInvoices: Receipt };
 
@@ -81,7 +84,7 @@ export const NAV: NavItem[] = [
   { id: 'orders', label: 'Orders', path: '/planning/orders', group: FLOW, perm: ['sales.proformaInvoices', 'view'], keywords: 'order file po pi purchase contract buyer quantity lots lot pipeline checkpoints booking bl vessel planning', icon: FolderOpen },
   { id: 'invoice-docs', label: 'Invoice documents', path: '/planning/documents', group: FLOW, perm: ['sales.shipments', 'view'], keywords: 'documents invoice lot folder upload scan ocr read bl lading shipping bill phyto fumigation coo certificate checklist inbox to sort planning', icon: Inbox },
   { id: 'tracker', label: 'Shipment tracker', path: '/tracker', group: FLOW, perm: ['sales.shipments', 'view'], keywords: 'track sheet bl status eta vessel booking lc payment documents checklist lots planning', icon: Radar },
-  ...DOC_LIST.map((d) => ({
+  ...DOC_LIST.filter((d) => !HIDDEN_DOCS.includes(d.key)).map((d) => ({
     id: `d-${d.key}`,
     label: d.plural,
     path: `/d/${d.key}`,
@@ -106,7 +109,7 @@ export const NAV: NavItem[] = [
   }),
   ...MENU_ORDER.flatMap((menu) =>
     entities
-      .filter((e) => e.menu === menu && !FREIGHT_MASTERS.includes(e.key))
+      .filter((e) => e.menu === menu && !FREIGHT_MASTERS.includes(e.key) && !HIDDEN_MASTERS.includes(e.key))
       .map((e) => ({
         id: `m-${e.key}`,
         label: e.plural,
