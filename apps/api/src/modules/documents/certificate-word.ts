@@ -74,6 +74,45 @@ function signatureBlock(company: string, sig?: Buffer | null) {
   return kids;
 }
 
+/** Pixel size of a PNG or JPEG buffer, so the letterhead keeps its aspect ratio. */
+function imageSize(buf: Buffer): { w: number; h: number } {
+  if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+  if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let o = 2;
+    while (o + 9 < buf.length) {
+      if (buf[o] !== 0xff) { o++; continue; }
+      const m = buf[o + 1];
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: buf.readUInt16BE(o + 5), w: buf.readUInt16BE(o + 7) };
+      o += 2 + buf.readUInt16BE(o + 2);
+    }
+  }
+  return { w: 1000, h: 220 };
+}
+
+export type DocHeader = { logo?: Buffer | null; name: string; lines: string[] };
+
+/** The company letterhead across the top (logo, then address / GSTIN / phone / email), like the invoices. */
+function headerParas(h?: DocHeader | null): Paragraph[] {
+  if (!h) return [];
+  const out: Paragraph[] = [];
+  let logoDrawn = false;
+  if (h.logo) {
+    try {
+      const sz = imageSize(h.logo);
+      const width = sz.w / sz.h >= 1.8 ? 330 : 150;
+      const type = h.logo.length > 2 && h.logo[0] === 0xff && h.logo[1] === 0xd8 ? 'jpg' : 'png';
+      out.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 40 }, children: [new ImageRun({ type, data: h.logo, transformation: { width, height: Math.max(30, Math.round((width * sz.h) / sz.w)) } })] }));
+      logoDrawn = true;
+    } catch {
+      /* fall through to the name */
+    }
+  }
+  if (!logoDrawn) out.push(para(h.name, { bold: true, align: AlignmentType.CENTER, size: 26, spaceAfter: 20 }));
+  for (const l of h.lines.filter((x) => x && x.trim())) out.push(para(l, { align: AlignmentType.CENTER, size: 15, spaceAfter: 20 }));
+  out.push(new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '555555', space: 2 } }, spacing: { after: 180 } }));
+  return out;
+}
+
 async function build(children: (Paragraph | Table)[]): Promise<Buffer> {
   const doc = new Document({
     styles: { default: { document: { run: { font: FONT, size: BODY } } } },
@@ -83,7 +122,7 @@ async function build(children: (Paragraph | Table)[]): Promise<Buffer> {
 }
 
 // ------------------------------------------------------------------ Annexure 1
-export async function annexureDocx(v: V, company: string, sig?: Buffer | null): Promise<Buffer> {
+export async function annexureDocx(v: V, company: string, sig?: Buffer | null, header?: DocHeader | null): Promise<Buffer> {
   const docs = parseAnnexureDocs(v.ann_docs ?? '');
   const half = Math.ceil(docs.length / 2);
   const docRows: TableRow[] = [row([textCell(['Document List'], { bold: true, shade: true, width: 22 }), textCell(['Original'], { bold: true, shade: true, width: 14 }), textCell(['Copies'], { bold: true, shade: true, width: 14 }), textCell(['Document List'], { bold: true, shade: true, width: 22 }), textCell(['Original'], { bold: true, shade: true, width: 14 }), textCell(['Copies'], { bold: true, shade: true, width: 14 })])];
@@ -94,6 +133,7 @@ export async function annexureDocx(v: V, company: string, sig?: Buffer | null): 
   }
   const lc = /under lc/i.test(v.ann_lodgement ?? '');
   const children: (Paragraph | Table)[] = [
+    ...headerParas(header),
     para('ANNEXURE 1', { bold: true, align: AlignmentType.CENTER, size: 26, spaceAfter: 40 }),
     para('Lodgement (Non-LC/LC Bills)/Purchase/Discounting/Regularisation of Exports Documents', { bold: true, align: AlignmentType.CENTER, spaceAfter: 20 }),
     para('[Please fill details if applicable]', { bold: true, align: AlignmentType.CENTER, spaceAfter: 120 }),
@@ -216,7 +256,7 @@ export async function annexureDocx(v: V, company: string, sig?: Buffer | null): 
 }
 
 // ------------------------------------------------------------------ Bill of exchange
-export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | null): Promise<Buffer> {
+export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | null, header?: DocHeader | null): Promise<Buffer> {
   const oneLine = (s: string) => str(s).split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join(' ');
   const body = new Paragraph({
     spacing: { after: 200 },
@@ -245,6 +285,7 @@ export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | n
     ],
   });
   const children: (Paragraph | Table)[] = [
+    ...headerParas(header),
     para('BILL OF EXCHANGE', { bold: true, align: AlignmentType.CENTER, size: 26, spaceAfter: 200 }),
     new Paragraph({
       spacing: { after: 160 },

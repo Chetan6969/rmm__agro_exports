@@ -631,14 +631,20 @@ async function setWord(tx: Tx, ctx: RequestContext, set: Row, kind: 'annexure' |
   const states = (set.sections as Record<string, CertSectionState>) ?? {};
   const company = values.exporter_name || 'EXPORTER';
   const sig = src.data.images.signature ?? null;
+  const c = src.data.company as Record<string, unknown>;
+  const header = {
+    logo: src.data.images.logo ?? null,
+    name: company,
+    lines: [...src.data.companyLines, [c.gstin ? `GSTIN: ${str(c.gstin)}` : '', c.phone ? `Phone: ${str(c.phone)}` : ''].filter(Boolean).join('    '), c.email ? `Email: ${str(c.email)}` : ''],
+  };
   const safe = src.invoice.number.replace(/[^A-Za-z0-9-]+/g, '_');
   if (kind === 'annexure') {
     const st = sectionState(states, 'annexure_1');
-    const body = await annexureDocx({ ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date }, company, sig);
+    const body = await annexureDocx({ ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date }, company, sig, header);
     return { filename: `Annexure_1_${safe}.docx`, body };
   }
   const st = sectionState(states, 'bill_of_exchange');
-  const body = await billOfExchangeDocx({ ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, company, sig);
+  const body = await billOfExchangeDocx({ ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, company, sig, header);
   return { filename: `Bill_of_exchange_${safe}.docx`, body };
 }
 
