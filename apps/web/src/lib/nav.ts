@@ -90,6 +90,7 @@ export const NAV: NavItem[] = [
     keywords: `${d.label} ${d.short} sales document`,
     icon: DOC_ICONS[d.key] ?? FileText,
   })),
+  { id: 'cert-sets', label: 'Certificate sets', path: '/certificate-sets', group: 'Sales', perm: ['sales.certificates', 'view'], keywords: 'certificates beneficiary certificate shipment advice email transmission weight annexure bill of exchange one pdf 12', icon: FileCheck2 },
   { id: 'shipments', label: 'Shipments', path: '/shipments', group: 'Sales', perm: ['sales.shipments', 'view'], keywords: 'lots order planning shipment charges gulf eu staging stage board checkpoints overdue', icon: Ship },
   { id: 'pi-reports', label: 'PI reports', path: '/reports/proforma', group: 'Sales', perm: ['sales.proformaInvoices', 'view'], keywords: 'proforma analysis field usage terms', icon: BarChart3 },
   // Buying side, apart from sales: what we order from suppliers and the bills they send

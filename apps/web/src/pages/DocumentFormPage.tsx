@@ -504,6 +504,18 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
                     <Button icon={<FileSpreadsheet className="size-3.5" />} onClick={() => downloadExcel('packing-list.xlsx')} title="Download the packing list alone as an Excel file">
                       Packing list Excel
                     </Button>
+                    <Button
+                      icon={<FileText className="size-3.5" />}
+                      onClick={() =>
+                        void api
+                          .post<{ id: string }>('/certificate-sets', { commercialInvoiceId: id })
+                          .then((r) => navigate(`/certificate-sets/${r.id}`))
+                          .catch(showError)
+                      }
+                      title="All the certificates of this invoice (beneficiary certificates, shipment advice, email reports, weight, Annexure 1, bill of exchange) in one PDF"
+                    >
+                      Certificates (12)
+                    </Button>
                   </>
                 )}
               </>

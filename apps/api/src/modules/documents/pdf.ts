@@ -19,14 +19,14 @@ import { getDocument, resolveDoc } from './documents.service.js';
 type Row = Record<string, unknown>;
 type Doc = PDFKit.PDFDocument;
 
-const LEFT = 36;
-const RIGHT = 559;
-const MIDX = 300;
-const BOTTOM = 842 - 70; // keep clear of the footer
-const GRAY = '#555555';
-const DARK = '#111111';
-const ACCENT = '#13529c';
-const RULE = '#b7c6da';
+export const LEFT = 36;
+export const RIGHT = 559;
+export const MIDX = 300;
+export const BOTTOM = 842 - 70; // keep clear of the footer
+export const GRAY = '#555555';
+export const DARK = '#111111';
+export const ACCENT = '#13529c';
+export const RULE = '#b7c6da';
 
 // ------------------------------------------------------------------ data
 export interface Party {
@@ -34,7 +34,7 @@ export interface Party {
   lines: string[];
 }
 
-interface Images {
+export interface Images {
   logo: Buffer | null;
   letterhead: Buffer | null;
   footer: Buffer | null;
@@ -55,7 +55,7 @@ export interface PrintData {
 }
 
 /** Text for print: tabs, stray carriage returns and control characters (from pasted Excel text) become spaces. */
-const str = (v: unknown) =>
+export const str = (v: unknown) =>
   v === null || v === undefined ? '' : String(v).replace(/\r\n?/g, '\n').replace(/[\t\v\f\u00a0\u0000-\u0008\u000e-\u001f]/g, ' ');
 const dash = (v: unknown) => str(v).trim() || '-';
 
@@ -66,7 +66,7 @@ export function formatDate(v: unknown): string {
 }
 
 /** Image bytes for a stored file, if it is a PNG or JPEG (the formats PDFKit can embed). */
-async function image(tx: Tx, id: unknown): Promise<Buffer | null> {
+export async function image(tx: Tx, id: unknown): Promise<Buffer | null> {
   if (typeof id !== 'string') return null;
   const [f] = await tx.select().from(files).where(eq(files.id, id));
   if (!f || !['image/png', 'image/jpeg'].includes(f.mimeType)) return null;
@@ -176,13 +176,25 @@ export async function productTexts(tx: Tx, lines: Row[]): Promise<Map<string, st
 }
 
 // ------------------------------------------------------------------ drawing helpers
-class Writer {
+export class Writer {
   y = 0;
   constructor(
     readonly pdf: Doc,
-    private readonly data: PrintData,
-    private readonly title: string,
+    readonly data: PrintData,
+    /** Printed at the top of each page; a certificate set changes it per section. */
+    public title: string,
   ) {}
+
+  /** Each image is embedded once and reused on every page (a 12-page certificate set stays small). */
+  private opened = new Map<Buffer, unknown>();
+  private img(b: Buffer): Buffer {
+    let o = this.opened.get(b);
+    if (!o) {
+      o = (this.pdf as Doc & { openImage(src: Buffer): unknown }).openImage(b);
+      this.opened.set(b, o);
+    }
+    return o as Buffer;
+  }
 
   /** Starts a new page with the header when fewer than `need` points are left. */
   ensure(need: number) {
@@ -207,12 +219,14 @@ class Writer {
       } catch {
         /* keep the default height */
       }
-      pdf.image(letterhead, LEFT, y, { fit: [w, h], align: 'center' });
+      pdf.image(this.img(letterhead), LEFT, y, { fit: [w, h], align: 'center' });
       y += h + 16; // clear space under the letterhead, above the title
     } else if (logo) {
-      pdf.image(logo, RIGHT - 120, y, { fit: [120, 54], align: 'right' });
+      pdf.image(this.img(logo), RIGHT - 120, y, { fit: [120, 54], align: 'right' });
     }
-    pdf.font('Helvetica-Bold').fontSize(15).fillColor(DARK).text(this.title + (continued ? ' (continued)' : ''), LEFT, letterhead ? y : 40, { width: RIGHT - LEFT, align: 'center' });
+    // with a logo top-right the title keeps clear of it (still centred on the page)
+    const inset = !letterhead && logo ? 125 : 0;
+    pdf.font('Helvetica-Bold').fontSize(15).fillColor(DARK).text(this.title + (continued ? ' (continued)' : ''), LEFT + inset, letterhead ? y : 40, { width: RIGHT - LEFT - inset * 2, align: 'center' });
     // more breathing room under the title on letterhead documents (certificates)
     this.y = Math.max(pdf.y + (letterhead ? 18 : 6), letterhead ? y : 90);
     if (continued) {
@@ -284,8 +298,8 @@ class Writer {
     pdf.font('Helvetica-Bold').fontSize(8).fillColor(DARK).text(`For ${(str(company.legalName) || str(company.name)).toUpperCase()}`, x, y, { width: w, align: 'center' });
     const top = pdf.y + 4;
     const boxH = 56;
-    if (images.seal) pdf.image(images.seal, x + w / 2 - 75, top - 4, { fit: [64, 64] });
-    if (images.signature) pdf.image(images.signature, x + w / 2 - 50, top, { fit: [130, boxH - 8], align: 'center', valign: 'center' });
+    if (images.seal) pdf.image(this.img(images.seal), x + w / 2 - 75, top - 4, { fit: [64, 64] });
+    if (images.signature) pdf.image(this.img(images.signature), x + w / 2 - 50, top, { fit: [130, boxH - 8], align: 'center', valign: 'center' });
     let sy = top + boxH;
     if (company.signatoryName) {
       pdf.font('Helvetica-Bold').fontSize(8).fillColor(DARK).text(str(company.signatoryName), x, sy, { width: w, align: 'center' });
@@ -337,7 +351,7 @@ class Writer {
       pdf.page.margins.bottom = 0;
       const page = `Page ${i - range.start + 1} of ${range.count}`;
       if (data.images.footer) {
-        pdf.image(data.images.footer, LEFT, 842 - 58, { fit: [RIGHT - LEFT, 34], align: 'center' });
+        pdf.image(this.img(data.images.footer), LEFT, 842 - 58, { fit: [RIGHT - LEFT, 34], align: 'center' });
         pdf.font('Helvetica').fontSize(7).fillColor(GRAY).text(page, LEFT, 842 - 18, { width: RIGHT - LEFT, align: 'right', lineBreak: false });
         continue;
       }
@@ -359,6 +373,30 @@ class Writer {
       pdf.font('Helvetica').fontSize(6.6).fillColor(GRAY).text(page, LEFT, fy + 1, { width: RIGHT - LEFT, align: 'center', lineBreak: false });
     }
   }
+}
+
+/** Several titled sections in one PDF (a certificate set): each starts on a new page with its own title. */
+export function renderSections(data: PrintData, sections: { title: string; build: (w: Writer, pdf: Doc) => void }[], docTitle: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const pdf = new PDFDocument({ size: 'A4', margin: 36, bufferPages: true, info: { Title: docTitle, Author: str(data.company.legalName) } });
+    const chunks: Buffer[] = [];
+    pdf.on('data', (c: Buffer) => chunks.push(c));
+    pdf.on('end', () => resolve(Buffer.concat(chunks)));
+    pdf.on('error', reject);
+    try {
+      const w = new Writer(pdf, data, sections[0]?.title ?? docTitle);
+      sections.forEach((sec, i) => {
+        if (i > 0) pdf.addPage();
+        w.title = sec.title;
+        w.header();
+        sec.build(w, pdf);
+      });
+      w.footers();
+      pdf.end();
+    } catch (e) {
+      reject(e);
+    }
+  });
 }
 
 function render(build: (w: Writer, pdf: Doc) => void, data: PrintData, title: string): Promise<Buffer> {

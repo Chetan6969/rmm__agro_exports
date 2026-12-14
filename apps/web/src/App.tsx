@@ -13,6 +13,7 @@ import { InboxReviewPage } from './pages/flow/InboxReviewPage';
 import { OrderFilePage } from './pages/flow/OrderFilePage';
 import { InvoiceDocumentsPage, LotDocumentsPage } from './pages/flow/InvoiceDocumentsPage';
 import { LotPage } from './pages/flow/LotPage';
+import { CertificateSetListPage, CertificateSetPage } from './pages/certificates/CertificateSetPage';
 import { BuyerPoListPage } from './pages/buyerpo/BuyerPoListPage';
 import { BuyerPoPage } from './pages/buyerpo/BuyerPoPage';
 import { BuyerPoReviewPage } from './pages/buyerpo/BuyerPoReviewPage';
@@ -70,6 +71,9 @@ const router = createBrowserRouter([
       { path: '/planning/orders/:id/lots/:lotId', element: <LotPage /> },
       { path: '/planning/documents', element: <InvoiceDocumentsPage /> },
       { path: '/planning/documents/:lotId', element: <LotDocumentsPage /> },
+      // all the certificates of a commercial invoice, as one PDF
+      { path: '/certificate-sets', element: <CertificateSetListPage /> },
+      { path: '/certificate-sets/:id', element: <CertificateSetPage /> },
       // the old Order files and Document inbox addresses lead to their new places
       { path: '/orders', element: <Navigate to="/planning/orders" replace /> },
       { path: '/orders/:id', element: <OldOrderLink /> },
