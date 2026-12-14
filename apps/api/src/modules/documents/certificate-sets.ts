@@ -33,6 +33,7 @@ import { inTenantTx, requireCompany, requireCtx, requirePerm, type RequestContex
 import { conflict, notFound } from '../../core/errors.js';
 import type { Tx } from '../../db/client.js';
 import { certificateSets, docTables, masterTables } from '../../db/schema/index.js';
+import { annexureDocx, billOfExchangeDocx } from './certificate-word.js';
 import { getDocument } from './documents.service.js';
 import { BOTTOM, DARK, GRAY, LEFT, loadPrintData, MIDX, productTexts, renderSections, RIGHT, RULE, str, type Party, type PrintData, type Writer } from './pdf.js';
 
@@ -599,7 +600,8 @@ async function setPdf(tx: Tx, ctx: RequestContext, set: Row, only?: string) {
   const src = await certificateSource(tx, ctx, set.commercialInvoiceId as string);
   const values = certValues(src.derived, { setDate: set.setDate as string, fields: (set.fields as Record<string, string>) ?? {} });
   const states = (set.sections as Record<string, CertSectionState>) ?? {};
-  const chosen = CERT_SECTIONS.filter((s) => (only ? s.key === only : sectionState(states, s.key).included));
+  // the combined PDF holds only the PDF certificates; Annexure and Bill of exchange are their own Word files
+  const chosen = CERT_SECTIONS.filter((s) => s.output === 'pdf' && (only ? s.key === only : sectionState(states, s.key).included));
   if (!chosen.length) throw notFound('No section is ticked for printing', 'Tick at least one certificate on the set.');
   const pages = chosen.map((s: CertSection) => {
     const st = sectionState(states, s.key);
@@ -620,6 +622,24 @@ async function setPdf(tx: Tx, ctx: RequestContext, set: Row, only?: string) {
   const body = await renderSections(src.data, pages, `Certificates ${src.invoice.number}`);
   const safe = src.invoice.number.replace(/[^A-Za-z0-9-]+/g, '_');
   return { filename: only ? `${chosen[0].name.replace(/[^A-Za-z0-9-]+/g, '_')}_${safe}.pdf` : `Certificates_${safe}.pdf`, body };
+}
+
+/** Annexure 1 or the Bill of exchange as an editable Word (.docx), filled from the same set values. */
+async function setWord(tx: Tx, ctx: RequestContext, set: Row, kind: 'annexure' | 'boe') {
+  const src = await certificateSource(tx, ctx, set.commercialInvoiceId as string);
+  const values = certValues(src.derived, { setDate: set.setDate as string, fields: (set.fields as Record<string, string>) ?? {} });
+  const states = (set.sections as Record<string, CertSectionState>) ?? {};
+  const company = values.exporter_name || 'EXPORTER';
+  const sig = src.data.images.signature ?? null;
+  const safe = src.invoice.number.replace(/[^A-Za-z0-9-]+/g, '_');
+  if (kind === 'annexure') {
+    const st = sectionState(states, 'annexure_1');
+    const body = await annexureDocx({ ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date }, company, sig);
+    return { filename: `Annexure_1_${safe}.docx`, body };
+  }
+  const st = sectionState(states, 'bill_of_exchange');
+  const body = await billOfExchangeDocx({ ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, company, sig);
+  return { filename: `Bill_of_exchange_${safe}.docx`, body };
 }
 
 // ------------------------------------------------------------------ routes
@@ -658,7 +678,7 @@ export async function certificateSetRoutes(app: FastifyInstance) {
         .where(and(...conds))
         .orderBy(desc(certificateSets.updatedAt))
         .limit(500);
-      return rows.map((r) => ({ ...r, printed: CERT_SECTIONS.filter((s) => sectionState((r.sections as Record<string, CertSectionState>) ?? {}, s.key).included).length, sections: undefined }));
+      return rows.map((r) => ({ ...r, printed: CERT_SECTIONS.filter((s) => s.output === 'pdf' && sectionState((r.sections as Record<string, CertSectionState>) ?? {}, s.key).included).length, sections: undefined }));
     });
   });
 
@@ -741,4 +761,19 @@ export async function certificateSetRoutes(app: FastifyInstance) {
       .header('content-disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${filename}"`)
       .send(body);
   });
+
+  const wordRoute = (path: string, kind: 'annexure' | 'boe') =>
+    app.get<{ Params: { id: string } }>(path, async (req, reply) => {
+      const ctx = requireCtx(req);
+      requirePerm(ctx, MODULE, 'print');
+      requireCompany(ctx);
+      const { filename, body } = await inTenantTx(ctx, async (tx) => setWord(tx, ctx, await loadSet(tx, req.params.id), kind));
+      return reply
+        .header('content-type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+        .header('cache-control', 'private, no-store')
+        .header('content-disposition', `attachment; filename="${filename}"`)
+        .send(body);
+    });
+  wordRoute('/certificate-sets/:id/annexure.docx', 'annexure');
+  wordRoute('/certificate-sets/:id/bill-of-exchange.docx', 'boe');
 }

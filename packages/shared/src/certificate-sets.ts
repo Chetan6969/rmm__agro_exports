@@ -123,6 +123,8 @@ export interface CertSection {
   /** Title printed at the top of the page. */
   title: string;
   layout: CertLayout;
+  /** pdf = goes into the one combined PDF; word = downloaded as its own editable Word (.docx) file. */
+  output: 'pdf' | 'word';
   /** Standard wording ({{field}} boxes); empty for the fixed-layout pages. */
   body: string;
   /** Fields the page prints (its "uses"). */
@@ -138,6 +140,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: '2% inner bags free',
     title: 'BENEFICIARY CERTIFICATE',
     layout: 'beneficiary',
+    output: 'pdf',
     body: 'WE CERTIFY THAT 2% OF INNER PACKAGES/ BAGS HAVE BEEN SHIPPED ALONG WITH CARGO FREE OF CHARGES.',
     uses: BENEFICIARY,
   },
@@ -146,6 +149,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Empty & fully loaded container',
     title: 'BENEFICIARY CERTIFICATE',
     layout: 'beneficiary',
+    output: 'pdf',
     body: 'WE CONFIRM THAT EACH EMPTY AND FULLY LOADED FOOD GRADE CONTAINER WAS INSPECTED AND FOUND FREE OF DAMAGE/ DENTS AND HOLES.',
     uses: BENEFICIARY,
   },
@@ -154,6 +158,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Health certificate within 30 days',
     title: 'BENEFICIARY CERTIFICATE',
     layout: 'beneficiary',
+    output: 'pdf',
     body: 'WE CERTIFY THAT ORIGINAL HEALTH CERTIFICATE ISSUED BY COMPETENT AUTHORITY WILL BE SENT DIRECTLY TO L/C APPLICANT VIA COURIER WITHIN 30 DAYS FROM DATE OF BILL OF LADING.',
     uses: BENEFICIARY,
   },
@@ -162,6 +167,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Label in Arabic & English (GMO free)',
     title: 'BENEFICIARY CERTIFICATE',
     layout: 'beneficiary',
+    output: 'pdf',
     body: 'WE CERTIFY THAT EACH PACKAGE BEAR AN UNDETACHABLE LABEL IN ARABIC AND ENGLISH STATING “PRODUCT FREE FROM SUBSTANCES GENETICALLY MODIFIED” AS PER SPECIMEN PROVIDED BY L/C APPLICANT TO BENEFICIARY.',
     uses: BENEFICIARY,
   },
@@ -170,6 +176,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Applicant label & packing list inside container',
     title: 'BENEFICIARY CERTIFICATE',
     layout: 'beneficiary',
+    output: 'pdf',
     body: 'WE CERTIFY THAT A LABEL WITH THE NAME AND FAX NUMBER, CABLE ADDRESS AND TELEX OF THE APPLICANT ALONG WITH COPY OF PACKING LIST (S) OF CONTENTS HAS BEEN AFFIXED TO THE INSIDE OF EACH CONTAINER.',
     uses: BENEFICIARY,
   },
@@ -178,6 +185,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Specification of rice',
     title: 'BENEFICIARY CERTIFICATE',
     layout: 'beneficiary',
+    output: 'pdf',
     body: 'WE CERTIFY THAT THE SPECIFICATION OF RICE AND PRINTING ON EACH BAG IS AS PER PURCHASE ORDER NO. {{po_no}} AND AGREEMENT BETWEEN APPLICANT AND BENEFICIARY, NET WEIGHT, YEAR OF PRODUCTION AND NAME OF IMPORTER (L/C APPLICANT) ARE CLEARLY INDICATED ON EACH BAG.',
     uses: [...BENEFICIARY, 'po_no'],
   },
@@ -186,6 +194,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Shipment advice',
     title: 'SHIPMENT ADVICE',
     layout: 'advice',
+    output: 'pdf',
     body: 'We hereby furnish you the shipment details of {{containers}} CONTAINING {{net_weight}} {{brand}} {{product_name}}.',
     uses: ['notify', 'containers', 'net_weight', 'brand', 'product_name', 'lc_no_date', 'consignee', 'description', 'packing', 'total_bags', 'vessel', 'destination_agent', 'shipping_line', 'port_loading', 'port_discharge', 'place_delivery', 'bl_no', 'gross_weight', 'invoice_value'],
   },
@@ -194,6 +203,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Original email transmission report (46A:11)',
     title: 'ORIGINAL EMAIL TRANSMISSION REPORT',
     layout: 'email',
+    output: 'pdf',
     body: "AS PER 46A: 11 ORIGINAL EMAIL CONFIRMATION EVIDENCING COPIES OF COMMERCIAL INVOICE, CERTIFICATE OF ORIGIN AND BILL OF LADING HAVE BEEN EMAILED TO L/C APPLICANT'S EMAIL ID: {{applicant_emails}} WITHIN 3 DAYS FROM DATE OF BILL OF LADING.",
     uses: EMAIL,
   },
@@ -202,6 +212,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Original email transmission report (46A:10)',
     title: 'ORIGINAL EMAIL TRANSMISSION REPORT',
     layout: 'email',
+    output: 'pdf',
     body: 'AS PER 46A: 10 IT IS HEREBY CERTIFIED THAT DETAILS OF SHIPMENT CONTAINING NAME OF VESSEL AND HER AGENT AT THE DESTINATION PORT, BILL OF LADING NUMBER AND DATE, TOTAL NUMBER OF BAGS, TOTAL INVOICE VALUE, TOTAL METRIC TONS, GROSS/NET WEIGHT AND LETTER OF CREDIT NUMBER HAVE BEEN EMAILED TO L/C APPLICANT EMAIL ID: {{applicant_emails}} AND ORIGINAL EMAIL HAS BEEN PRESENTED WITH THE SHIPPING DOCUMENTS FOR NEGOTIATION.',
     uses: EMAIL,
   },
@@ -210,6 +221,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Certificate of weight',
     title: 'CERTIFICATE OF WEIGHT',
     layout: 'weight',
+    output: 'pdf',
     body: 'WE CERTIFY THAT ABOVE STATED DETAILS ARE TRUE TO OUR KNOWLEDGE.',
     uses: ['consignee', 'buyer', 'notify', 'net_weight', 'gross_weight', 'invoice_no_date', 'po_no_date', 'bl_no', 'lc_no_date', 'description', 'packing', 'total_bags'],
   },
@@ -218,6 +230,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Annexure 1 — bank lodgement',
     title: 'ANNEXURE 1',
     layout: 'annexure',
+    output: 'word',
     body: '',
     uses: [
       'dispatch_address', 'exporter_name', 'iec', 'lei_code', 'buyer_consignee', 'country', 'currency', 'invoice_amount', 'tenor', 'lc_no', 'lc_date', 'issuing_bank', 'lc_amount', 'invoice_no',
@@ -231,6 +244,7 @@ export const CERT_SECTIONS: CertSection[] = [
     name: 'Bill of exchange',
     title: 'BILL OF EXCHANGE',
     layout: 'boe',
+    output: 'word',
     body:
       'PLEASE PAY {{currency_symbol}} {{invoice_amount}} (IN WORDS) {{amount_words}}, {{tenor}}, THE FIRST/SECOND OF EXCHANGE (SECOND/FIRST OF THE SAME TENOR AND DATE BEING UNPAID) TO THE ORDER OF {{bank_name}}, ADDRESS : {{bank_address}}, A/C NO. {{account_no}}, IFSC CODE {{ifsc}}, SWIFT CODE: {{swift}} FOR {{currency_symbol}} {{invoice_amount}}, VIDE OUR INVOICE NO. {{invoice_no}} DATED : {{invoice_date}} PERTAINING TO SHIPMENT OF {{net_weight}} {{product_name}} SHIPPED VIDE BILL OF LADING NO:- {{bl_no}}',
     uses: ['lc_no', 'lc_date', 'dispatch_address', 'currency_symbol', 'invoice_amount', 'invoice_no', 'boe_date', 'amount_words', 'tenor', 'bank_name', 'bank_address', 'account_no', 'ifsc', 'swift', 'invoice_date', 'net_weight', 'product_name', 'bl_no', 'drawee'],

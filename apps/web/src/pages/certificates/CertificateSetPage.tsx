@@ -120,7 +120,7 @@ export function CertificateSetListPage() {
                     <td className="px-3 py-2 text-slate-600">{[r.lcNumber, r.blNumber].filter(Boolean).join(' · ') || '—'}</td>
                     <td className="px-3 py-2 text-slate-600">{dmy(r.setDate)}</td>
                     <td className="px-3 py-2">
-                      <Badge tone="green">{r.printed} / {CERT_SECTIONS.length}</Badge>
+                      <Badge tone="green">{r.printed} / {CERT_SECTIONS.filter((s) => s.output === 'pdf').length}</Badge>
                     </td>
                   </tr>
                 ))}
@@ -245,6 +245,11 @@ export function CertificateSetPage() {
     if (dirty && canEdit && !(await save(true))) return;
     window.open(`/api/certificate-sets/${id}/pdf${only ? `?only=${only}` : ''}`, '_blank');
   };
+  const downloadWord = async (kind: 'annexure' | 'bill-of-exchange') => {
+    if (dirty && canEdit && !(await save(true))) return;
+    window.open(`/api/certificate-sets/${id}/${kind}.docx`, '_blank');
+  };
+  const wordKind = (key: string): 'annexure' | 'bill-of-exchange' => (key === 'annexure_1' ? 'annexure' : 'bill-of-exchange');
   useHotkeys({ 'mod+s': () => canEdit && void save(), 'mod+p': () => void openPdf(), esc: () => navigate('/certificate-sets') }, [fields, sections, setDate, dirty, q.data], { inInputs: true });
 
   if (q.error) return <div className="p-6"><ErrorBox error={q.error} /></div>;
@@ -255,7 +260,8 @@ export function CertificateSetPage() {
   // to fill: typed (extra) fields and invoice fields the invoice leaves empty; the rest come from the invoice
   const toFill = keys.filter((k) => CERT_FIELD_MAP[k].source === 'extra' || !(derived[k] ?? '').trim() || editing.has(k));
   const fromInvoice = keys.filter((k) => !toFill.includes(k));
-  const printed = CERT_SECTIONS.filter((s) => state(s.key).included).length;
+  const pdfSections = CERT_SECTIONS.filter((s) => s.output === 'pdf');
+  const printed = pdfSections.filter((s) => state(s.key).included).length;
   const wording = st.body?.trim() ? st.body : sec.body;
 
   return (
@@ -273,7 +279,7 @@ export function CertificateSetPage() {
             {dirty && <Badge tone="amber">not saved</Badge>}
           </span>
         }
-        subtitle={[q.data.invoice.buyer, `${printed} of ${CERT_SECTIONS.length} certificates printed`].filter(Boolean).join(' · ')}
+        subtitle={[q.data.invoice.buyer, `${printed} of ${pdfSections.length} certificates in the PDF · Annexure & Bill of exchange as Word`].filter(Boolean).join(' · ')}
         actions={
           <>
             <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600">
@@ -288,6 +294,12 @@ export function CertificateSetPage() {
             <Button variant="primary" icon={<Download className="size-3.5" />} onClick={() => void openPdf()} shortcut="mod+p">
               All certificates (one PDF)
             </Button>
+            <Button icon={<FileText className="size-3.5" />} onClick={() => void downloadWord('annexure')}>
+              Annexure 1 (Word)
+            </Button>
+            <Button icon={<FileText className="size-3.5" />} onClick={() => void downloadWord('bill-of-exchange')}>
+              Bill of exchange (Word)
+            </Button>
           </>
         }
       />
@@ -296,20 +308,25 @@ export function CertificateSetPage() {
         <nav className="min-h-0 overflow-auto border-r border-slate-200 bg-white p-2">
           {CERT_SECTIONS.map((s, i) => {
             const m = missing(s.key).length;
-            const on = state(s.key).included;
+            const isWord = s.output === 'word';
+            const on = isWord || state(s.key).included;
             return (
               <div key={s.key} className={`mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 ${current === s.key ? 'bg-emerald-50 ring-1 ring-emerald-300' : 'hover:bg-slate-50'}`}>
-                <input type="checkbox" disabled={!canEdit} checked={on} onChange={(e) => setState(s.key, { included: e.target.checked })} className="size-4 accent-emerald-600" title="Print this certificate" aria-label={`Print ${s.name}`} />
+                {isWord ? (
+                  <FileText className="size-4 shrink-0 text-sky-600" aria-label="Downloaded as a Word file" />
+                ) : (
+                  <input type="checkbox" disabled={!canEdit} checked={on} onChange={(e) => setState(s.key, { included: e.target.checked })} className="size-4 accent-emerald-600" title="Print this certificate" aria-label={`Print ${s.name}`} />
+                )}
                 <button type="button" onClick={() => setCurrent(s.key)} className="min-w-0 flex-1 text-left">
                   <div className={`truncate text-[13px] font-medium ${on ? 'text-slate-800' : 'text-slate-400 line-through'}`}>
                     {i + 1}. {s.name}
                   </div>
                 </button>
-                {m > 0 ? <Badge tone="amber">{m} to fill</Badge> : <CheckCircle2 className="size-4 text-emerald-600" />}
+                {isWord ? <Badge tone="blue">Word</Badge> : m > 0 ? <Badge tone="amber">{m} to fill</Badge> : <CheckCircle2 className="size-4 text-emerald-600" />}
               </div>
             );
           })}
-          <p className="px-2 pt-2 text-[11.5px] text-slate-500">Tick = printed in the one PDF. A value typed in one certificate fills every certificate that prints it.</p>
+          <p className="px-2 pt-2 text-[11.5px] text-slate-500">Tick = printed in the one PDF. Annexure &amp; Bill of exchange download as editable Word. A value typed once fills every certificate that uses it.</p>
         </nav>
 
         {/* the chosen section */}
@@ -324,9 +341,15 @@ export function CertificateSetPage() {
                 Page date
                 <input type="date" disabled={!canEdit} className="field-input w-40" value={st.date ?? ''} onChange={(e) => setState(sec.key, { date: e.target.value || null })} title="Blank = the set's date" />
               </label>
-              <Button icon={<Eye className="size-3.5" />} onClick={() => void openPdf(sec.key)}>
-                This page as PDF
-              </Button>
+              {sec.output === 'word' ? (
+                <Button icon={<FileText className="size-3.5" />} onClick={() => void downloadWord(wordKind(sec.key))}>
+                  Download Word
+                </Button>
+              ) : (
+                <Button icon={<Eye className="size-3.5" />} onClick={() => void openPdf(sec.key)}>
+                  This page as PDF
+                </Button>
+              )}
             </span>
           </div>
 
