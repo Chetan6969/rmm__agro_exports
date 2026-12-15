@@ -74,16 +74,20 @@ export async function certificateSource(tx: Tx, ctx: RequestContext, invoiceId: 
   const ob = docTables.oceanBills.header;
   const [oblRow] = await tx.select({ id: ob.id }).from(ob).where(and(eq(ob.commercialInvoiceId, invoiceId), isNull(ob.deletedAt))).orderBy(desc(ob.createdAt)).limit(1);
   const obl = (oblRow ? await getDocument(tx, ctx, 'oceanBills', oblRow.id as string, 'view').catch(() => null) : null) as Row | null;
-  // the order (proforma invoice) behind this invoice: its LC details flow to every certificate of the order
+  // the order (proforma invoice) behind this invoice: its LC details flow to every certificate of the order.
+  // Linked by proforma_invoice_id when set; otherwise matched by the buyer's PO reference the invoice carries,
+  // so invoices created standalone (not from the order) still inherit the order's LC bank details.
   const pih = docTables.proformaInvoices.header;
+  const orderCols = { lcNumber: pih.lcNumber, lcDate: pih.lcDate, lcIssuingBank: pih.lcIssuingBank, lcIssuingBankAddress: pih.lcIssuingBankAddress, lcDrawee: pih.lcDrawee, buyerPoRef: pih.buyerPoRef, poDate: pih.poDate };
   const piId = str(ci.proformaInvoiceId);
-  const [ord] = (piId
-    ? ((await tx
-        .select({ lcNumber: pih.lcNumber, lcDate: pih.lcDate, lcIssuingBank: pih.lcIssuingBank, lcIssuingBankAddress: pih.lcIssuingBankAddress, lcDrawee: pih.lcDrawee, buyerPoRef: pih.buyerPoRef, poDate: pih.poDate })
-        .from(pih)
-        .where(and(eq(pih.id, piId), isNull(pih.deletedAt)))
-        .limit(1)) as Row[])
-    : []) as [Row?];
+  const poRef = str(ci.buyerPoRef).trim();
+  // the tenant transaction is already RLS-scoped to this company, so the PO-ref match stays within it
+  const orderWhere = piId
+    ? and(eq(pih.id, piId), isNull(pih.deletedAt))
+    : poRef
+      ? and(eq(sql`upper(replace(${pih.buyerPoRef}, ' ', ''))`, poRef.replace(/\s+/g, '').toUpperCase()), isNull(pih.deletedAt))
+      : null;
+  const [ord] = (orderWhere ? ((await tx.select(orderCols).from(pih).where(orderWhere).orderBy(desc(pih.createdAt)).limit(1)) as Row[]) : []) as [Row?];
   const order = ord ?? {};
   const texts = await productTexts(tx, ci.lines);
   const c = data.company;
