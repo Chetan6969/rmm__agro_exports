@@ -219,7 +219,8 @@ function bodyText(w: Writer, text: string, size = 10) {
 
 function sign(w: Writer) {
   w.ensure(110);
-  w.y = w.signature(LEFT, 230, w.y + 4) + 6;
+  // the signature block sits on the right, against the right margin (every certificate, every company)
+  w.y = w.signature(RIGHT - 230, 230, w.y + 4) + 6;
 }
 
 function beneficiary(w: Writer, v: Record<string, string>, body: string, date: string) {
