@@ -74,6 +74,17 @@ export async function certificateSource(tx: Tx, ctx: RequestContext, invoiceId: 
   const ob = docTables.oceanBills.header;
   const [oblRow] = await tx.select({ id: ob.id }).from(ob).where(and(eq(ob.commercialInvoiceId, invoiceId), isNull(ob.deletedAt))).orderBy(desc(ob.createdAt)).limit(1);
   const obl = (oblRow ? await getDocument(tx, ctx, 'oceanBills', oblRow.id as string, 'view').catch(() => null) : null) as Row | null;
+  // the order (proforma invoice) behind this invoice: its LC details flow to every certificate of the order
+  const pih = docTables.proformaInvoices.header;
+  const piId = str(ci.proformaInvoiceId);
+  const [ord] = (piId
+    ? ((await tx
+        .select({ lcNumber: pih.lcNumber, lcDate: pih.lcDate, lcIssuingBank: pih.lcIssuingBank, lcIssuingBankAddress: pih.lcIssuingBankAddress, lcDrawee: pih.lcDrawee, buyerPoRef: pih.buyerPoRef, poDate: pih.poDate })
+        .from(pih)
+        .where(and(eq(pih.id, piId), isNull(pih.deletedAt)))
+        .limit(1)) as Row[])
+    : []) as [Row?];
+  const order = ord ?? {};
   const texts = await productTexts(tx, ci.lines);
   const c = data.company;
   const lines = ci.lines;
@@ -101,8 +112,8 @@ export async function certificateSource(tx: Tx, ctx: RequestContext, invoiceId: 
   const gross = str(obl?.grossWeightMt) || str(ci.totalGrossWtMt);
   const code = data.currency.code || 'USD';
   const total = str(ci.invoiceTotal) || '0';
-  const lcNo = str(obl?.lcNumber) || str(ci.lcNumber);
-  const lcDate = dmyDash(obl?.lcDate ?? ci.lcDate);
+  const lcNo = str(obl?.lcNumber) || str(ci.lcNumber) || str(order.lcNumber);
+  const lcDate = dmyDash(obl?.lcDate ?? ci.lcDate ?? order.lcDate);
   const port = (p: unknown, country: unknown) => [up(p), up(country)].filter(Boolean).join(', ');
   const pol = port(obl?.portOfLoadingIdLabel ?? ci.portOfLoadingIdLabel ?? ci.portOfLoadingIdText, ci.originCountryIdLabel);
   const pod = port(obl?.portOfDischargeIdLabel ?? ci.portOfDischargeIdLabel ?? ci.portOfDischargeIdText, ci.destinationCountryIdLabel);
@@ -116,9 +127,9 @@ export async function certificateSource(tx: Tx, ctx: RequestContext, invoiceId: 
     invoice_no: str(ci.documentNumber),
     invoice_date: dmyDash(ci.documentDate),
     invoice_no_date: `${str(ci.documentNumber)} DATE : ${dmyDash(ci.documentDate)}`,
-    po_no: str(ci.buyerPoRef),
-    po_date: dmyDash(ci.poDate),
-    po_no_date: [str(ci.buyerPoRef), ci.poDate ? `DATE- ${dmyDash(ci.poDate)}` : ''].filter(Boolean).join(' '),
+    po_no: str(ci.buyerPoRef) || str(order.buyerPoRef),
+    po_date: dmyDash(ci.poDate ?? order.poDate),
+    po_no_date: [str(ci.buyerPoRef) || str(order.buyerPoRef), (ci.poDate ?? order.poDate) ? `DATE- ${dmyDash(ci.poDate ?? order.poDate)}` : ''].filter(Boolean).join(' '),
     bl_no: blNo,
     bl_date: dmyDash(obl?.blDate ?? ci.blDate),
     shipping_bill_no: str(obl?.shippingBillNumber) || str(ci.shippingBillNumber),
@@ -151,6 +162,10 @@ export async function certificateSource(tx: Tx, ctx: RequestContext, invoiceId: 
     lc_no: lcNo,
     lc_date: lcDate,
     lc_no_date: lcNo ? `LC NO. ${lcNo}${lcDate ? ` DATE : ${lcDate}` : ''}` : '',
+    // LC bank details captured once on the order, flowing to every certificate (set fields still override)
+    issuing_bank: up(order.lcIssuingBank),
+    dispatch_address: up(order.lcIssuingBankAddress) || up(order.lcIssuingBank),
+    drawee: up(order.lcDrawee),
     currency: code,
     currency_symbol: code === 'USD' ? 'US$' : code,
     invoice_amount: indian(Number(total)),
