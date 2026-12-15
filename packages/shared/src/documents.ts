@@ -98,6 +98,8 @@ const buyerRefs: FieldDef[] = [
 /** Letter of credit (MT700) on an order: what the invoice, the lots and the document checklist must follow. */
 const lcDetails: FieldDef[] = [
   { name: 'lcIssuingBank', label: 'LC issuing bank', type: 'text', maxLength: 160, section: 'Letter of credit' },
+  { name: 'lcIssuingBankAddress', label: 'Issuing bank — name & full address', type: 'textarea', span: 3, help: 'Pasted from the LC copy; printed on the bill of exchange and annexure (the “DRAWN UNDER LC … OF …” bank)' },
+  { name: 'lcDrawee', label: 'Drawee (bill of exchange)', type: 'textarea', span: 3, help: 'Field 42A — the bank the draft is drawn on, e.g. THE SAUDI NATIONAL BANK (SNB), JEDDAH, SAUDI ARABIA' },
   { name: 'lcAmount', label: 'LC amount', type: 'decimal', precision: 15, scale: 2 },
   { name: 'lcTolerancePct', label: 'LC tolerance ± %', type: 'decimal', precision: 5, scale: 2, help: 'Field 39A, e.g. 02/02 = ±2%' },
   { name: 'lcExpiryDate', label: 'LC expiry date', type: 'date' },

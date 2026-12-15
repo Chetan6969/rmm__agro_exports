@@ -88,6 +88,8 @@ export const INTAKE_KINDS: IntakeKind[] = [
       f('currency', 'Currency', 'currency'),
       f('tolerancePct', 'Tolerance ± %', 'number'),
       f('issuingBank', 'Issuing bank'),
+      f('issuingBankAddress', 'Issuing bank — name & full address'),
+      f('drawee', 'Drawee (42A)'),
       f('applicant', 'Applicant'),
       f('buyerPoRef', "Buyer's PO / contract no."),
       f('partialShipments', 'Partial shipments'),
@@ -744,6 +746,17 @@ const RULES: Record<string, Rule> = {
       if (hit) o[key] = { value: hit.value, confidence: 0.95, evidence: hit.evidence, source: 'rule' };
     }
     field('applicant', '50', 0.8);
+    // 42A is the drawee bank's BIC; 42D (if present) gives its name & address
+    const drawee42d = mt700Field(t, '42D');
+    const drawee42a = /:42A:[^\n]*\n\s*([A-Z]{6}[A-Z0-9]{2})/.exec(t);
+    if (drawee42d) put(o, 'drawee', { value: drawee42d, evidence: `:42D: ${drawee42d.slice(0, 120)}` }, 0.9);
+    else if (drawee42a) put(o, 'drawee', { value: BANK_BIC[drawee42a[1].slice(0, 4)] ?? drawee42a[1], evidence: drawee42a[0].replace(/\s+/g, ' ') }, 0.7);
+    // issuing bank's full name & address for documents: standard 52D, else the "…SENT TO … AT OUR FOLLOWING ADDRESS:" block
+    const issAddr =
+      mt700Field(t, '52D') ??
+      grab(t, /(?:AT\s+OUR\s+FOLLOWING\s+ADDRESS|DOCUMENTS\s+MUST\s+BE\s+SENT\s+TO)\b[\s\S]{0,40}?[:.]\s*([\s\S]{10,240}?SAUDI\s+ARABIA)/i)?.value ??
+      null;
+    if (issAddr) put(o, 'issuingBankAddress', { value: issAddr.replace(/\s*\n\s*/g, ', ').replace(/\s{2,}/g, ' ').trim(), evidence: issAddr.slice(0, 160) }, 0.6);
     field('partialShipments', '43P', 0.9);
     field('transhipment', '43T', 0.9);
     field('portOfLoading', '44E', 0.9);

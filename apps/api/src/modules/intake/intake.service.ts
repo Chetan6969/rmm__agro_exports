@@ -544,6 +544,8 @@ export async function confirmItem(tx: Tx, ctx: RequestContext, item: Item, body:
           lcNumber: blank(v.lcNumber) ?? before.lcNumber,
           lcDate: dateOrNull(v.lcDate) ?? before.lcDate,
           lcIssuingBank: blank(v.issuingBank) ?? before.lcIssuingBank,
+          lcIssuingBankAddress: blank(v.issuingBankAddress) ?? before.lcIssuingBankAddress,
+          lcDrawee: blank(v.drawee) ?? before.lcDrawee,
           lcAmount: num(v.amount) ?? before.lcAmount,
           lcTolerancePct: num(v.tolerancePct) ?? before.lcTolerancePct,
           lcExpiryDate: dateOrNull(v.expiryDate) ?? before.lcExpiryDate,
