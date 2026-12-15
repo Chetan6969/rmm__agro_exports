@@ -3,7 +3,7 @@
  * export team's templates. Values come from the certificate set (same shared values the PDF certificates use),
  * so the bank staff can open them in Word and adjust anything before lodging.
  */
-import { AlignmentType, BorderStyle, Document, Footer, ImageRun, Packer, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from 'docx';
+import { AlignmentType, BorderStyle, Document, Footer, ImageRun, LineRuleType, Packer, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from 'docx';
 import { parseAnnexureDocs } from '@rmm/shared';
 
 type V = Record<string, string>;
@@ -123,6 +123,47 @@ function headerParas(h?: DocHeader | null): Paragraph[] {
   } catch {
     return [];
   }
+}
+
+const noBorders = { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder };
+
+/** The title centred on the page at the same level as the logo (top-right), in one borderless row. */
+function logoTitleHeader(title: string, logo?: Buffer | null): (Paragraph | Table)[] {
+  const titlePara = (after: number) => para(title, { bold: true, align: AlignmentType.CENTER, size: 26, spaceAfter: after });
+  let img: ImageRun | null = null;
+  if (logo) {
+    try {
+      const sz = imageSize(logo);
+      let width = 150;
+      let height = Math.round((width * sz.h) / sz.w);
+      if (height > 54) {
+        height = 54;
+        width = Math.round((height * sz.w) / sz.h);
+      }
+      const type = logo.length > 2 && logo[0] === 0xff && logo[1] === 0xd8 ? 'jpg' : 'png';
+      img = new ImageRun({ type, data: logo, transformation: { width, height: Math.max(24, height) } });
+    } catch {
+      img = null;
+    }
+  }
+  if (!img) return [titlePara(200)];
+  const cell = (children: Paragraph[], w: number) =>
+    new TableCell({ width: { size: w, type: WidthType.PERCENTAGE }, borders: noBorders, verticalAlign: VerticalAlign.CENTER, margins: { top: 0, bottom: 0, left: 0, right: 0 }, children });
+  const headerTable = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    columnWidths: [24, 52, 24],
+    borders: { ...noBorders, insideHorizontal: noBorder, insideVertical: noBorder },
+    rows: [
+      new TableRow({
+        children: [
+          cell([para('', { spaceAfter: 0 })], 24),
+          cell([titlePara(0)], 52),
+          cell([new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 0 }, children: [img] })], 24),
+        ],
+      }),
+    ],
+  });
+  return [headerTable, para('', { spaceAfter: 160 })];
 }
 
 /** The company footer (name, address, contacts) on every page — a rule on top, like the invoice footer. */
@@ -292,7 +333,7 @@ export async function annexureDocx(v: V, company: string, sig?: Buffer | null, h
 export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | null, header?: DocHeader | null): Promise<Buffer> {
   const oneLine = (s: string) => str(s).split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join(' ');
   const body = new Paragraph({
-    spacing: { after: 200 },
+    spacing: { after: 200, line: 264, lineRule: LineRuleType.AUTO },
     alignment: AlignmentType.JUSTIFIED,
     children: [
       run('PLEASE PAY '),
@@ -318,10 +359,9 @@ export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | n
     ],
   });
   const children: (Paragraph | Table)[] = [
-    ...headerParas(header),
-    para('BILL OF EXCHANGE', { bold: true, align: AlignmentType.CENTER, size: 26, spaceAfter: 200 }),
+    ...logoTitleHeader('BILL OF EXCHANGE', header?.logo),
     new Paragraph({
-      spacing: { after: 160 },
+      spacing: { after: 160, line: 264, lineRule: LineRuleType.AUTO },
       alignment: AlignmentType.JUSTIFIED,
       children: [
         run('DRAWN UNDER LC NO.: '),
@@ -333,7 +373,7 @@ export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | n
         run('.'),
       ],
     }),
-    new Paragraph({ spacing: { after: 120 }, children: [run('EXCHANGE FOR '), run(`${v.currency_symbol}  :  `), run(v.invoice_amount, { bold: true })] }),
+    new Paragraph({ spacing: { after: 120 }, children: [run('EXCHANGE FOR '), run(`${v.currency_symbol} : `), run(v.invoice_amount, { bold: true })] }),
     new Paragraph({
       spacing: { after: 200 },
       children: [run('NO. '), run(`${v.invoice_no}`, { bold: true }), run('\t\t\tDATED: '), run(`${v.boe_date ?? ''}`, { bold: true })],
