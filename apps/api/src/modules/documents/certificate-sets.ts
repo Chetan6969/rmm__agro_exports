@@ -632,11 +632,21 @@ async function setWord(tx: Tx, ctx: RequestContext, set: Row, kind: 'annexure' |
   const company = values.exporter_name || 'EXPORTER';
   const sig = src.data.images.signature ?? null;
   const c = src.data.company as Record<string, unknown>;
-  const header = {
-    logo: src.data.images.logo ?? null,
-    name: company,
-    lines: [...src.data.companyLines, [c.gstin ? `GSTIN: ${str(c.gstin)}` : '', c.phone ? `Phone: ${str(c.phone)}` : ''].filter(Boolean).join('    '), c.email ? `Email: ${str(c.email)}` : ''],
+  // the bill of exchange shows only the logo on top; the company details sit in a footer, like the invoices
+  const footer = {
+    name: str(c.legalName) || str(c.name) || company,
+    address: [...src.data.companyLines].map((l) => l.trim()).filter(Boolean).join(', '),
+    contacts: [
+      c.email ? `Email: ${str(c.email)}` : '',
+      c.website ? `Web: ${str(c.website).replace(/^https?:\/\//i, '').replace(/\/+$/, '')}` : '',
+      c.phone ? `Phone: ${str(c.phone)}` : '',
+      c.gstin ? `GSTIN: ${str(c.gstin)}` : '',
+      c.iec ? `IEC: ${str(c.iec)}` : '',
+    ]
+      .filter(Boolean)
+      .join('    |    '),
   };
+  const header = { logo: src.data.images.logo ?? null, name: company, lines: src.data.companyLines, footer };
   const safe = src.invoice.number.replace(/[^A-Za-z0-9-]+/g, '_');
   if (kind === 'annexure') {
     const st = sectionState(states, 'annexure_1');

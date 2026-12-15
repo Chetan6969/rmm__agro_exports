@@ -3,7 +3,7 @@
  * export team's templates. Values come from the certificate set (same shared values the PDF certificates use),
  * so the bank staff can open them in Word and adjust anything before lodging.
  */
-import { AlignmentType, BorderStyle, Document, ImageRun, Packer, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from 'docx';
+import { AlignmentType, BorderStyle, Document, Footer, ImageRun, Packer, Paragraph, Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType } from 'docx';
 import { parseAnnexureDocs } from '@rmm/shared';
 
 type V = Record<string, string>;
@@ -102,41 +102,54 @@ function imageSize(buf: Buffer): { w: number; h: number } {
   return { w: 1000, h: 220 };
 }
 
-export type DocHeader = { logo?: Buffer | null; name: string; lines: string[] };
+/** Company details for the footer (name, address and contacts on one line each), like the invoices. */
+export type DocFooter = { name: string; address: string; contacts: string };
+export type DocHeader = { logo?: Buffer | null; name: string; lines: string[]; footer?: DocFooter | null };
 
-/** The company letterhead across the top (logo, then address / GSTIN / phone / email), like the invoices. */
+/** Just the company logo, top-right and size-capped (like the invoice). No company text — that goes in the footer. */
 function headerParas(h?: DocHeader | null): Paragraph[] {
-  if (!h) return [];
-  const out: Paragraph[] = [];
-  let logoDrawn = false;
-  if (h.logo) {
-    try {
-      const sz = imageSize(h.logo);
-      // top-right, kept small (like the invoice): fit inside ~150 x 54, aspect preserved, so a square
-      // logo does not come out big and centred.
-      let width = 150;
-      let height = Math.round((width * sz.h) / sz.w);
-      if (height > 54) {
-        height = 54;
-        width = Math.round((height * sz.w) / sz.h);
-      }
-      const type = h.logo.length > 2 && h.logo[0] === 0xff && h.logo[1] === 0xd8 ? 'jpg' : 'png';
-      out.push(new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 40 }, children: [new ImageRun({ type, data: h.logo, transformation: { width, height: Math.max(24, height) } })] }));
-      logoDrawn = true;
-    } catch {
-      /* fall through to the name */
+  if (!h || !h.logo) return [];
+  try {
+    const sz = imageSize(h.logo);
+    // top-right, kept small: fit inside ~150 x 54, aspect preserved, so a square logo is not big & centred.
+    let width = 150;
+    let height = Math.round((width * sz.h) / sz.w);
+    if (height > 54) {
+      height = 54;
+      width = Math.round((height * sz.w) / sz.h);
     }
+    const type = h.logo.length > 2 && h.logo[0] === 0xff && h.logo[1] === 0xd8 ? 'jpg' : 'png';
+    return [new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 120 }, children: [new ImageRun({ type, data: h.logo, transformation: { width, height: Math.max(24, height) } })] })];
+  } catch {
+    return [];
   }
-  if (!logoDrawn) out.push(para(h.name, { bold: true, align: AlignmentType.CENTER, size: 26, spaceAfter: 20 }));
-  for (const l of h.lines.filter((x) => x && x.trim())) out.push(para(l, { align: AlignmentType.CENTER, size: 15, spaceAfter: 20 }));
-  out.push(new Paragraph({ border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '555555', space: 2 } }, spacing: { after: 180 } }));
+}
+
+/** The company footer (name, address, contacts) on every page — a rule on top, like the invoice footer. */
+function footerParas(f: DocFooter): Paragraph[] {
+  const line = (text: string, opts: { bold?: boolean; size?: number; top?: boolean; after?: number }) =>
+    new Paragraph({
+      children: [run(text, { bold: opts.bold, size: opts.size })],
+      alignment: AlignmentType.CENTER,
+      spacing: { before: opts.top ? 60 : 0, after: opts.after ?? 10 },
+      border: opts.top ? { top: { style: BorderStyle.SINGLE, size: 6, color: '888888', space: 4 } } : undefined,
+    });
+  const out = [line(f.name, { bold: true, size: 17, top: true, after: 10 })];
+  if (f.address.trim()) out.push(line(f.address, { size: 14, after: 8 }));
+  if (f.contacts.trim()) out.push(line(f.contacts, { size: 14, after: 0 }));
   return out;
 }
 
-async function build(children: (Paragraph | Table)[]): Promise<Buffer> {
+async function build(children: (Paragraph | Table)[], footer?: DocFooter | null): Promise<Buffer> {
   const doc = new Document({
     styles: { default: { document: { run: { font: FONT, size: BODY } } } },
-    sections: [{ properties: { page: { margin: { top: 720, bottom: 720, left: 900, right: 900 } } }, children }],
+    sections: [
+      {
+        properties: { page: { margin: { top: 720, bottom: 720, left: 900, right: 900 } } },
+        footers: footer ? { default: new Footer({ children: footerParas(footer) }) } : undefined,
+        children,
+      },
+    ],
   });
   return Packer.toBuffer(doc);
 }
@@ -332,5 +345,5 @@ export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | n
     ...fillBlock(v.dispatch_address, '[PASTE LC ISSUING BANK NAME & FULL ADDRESS FROM THE LC COPY]'),
     ...signatureBlock(company, sig),
   ];
-  return build(children);
+  return build(children, header?.footer ?? null);
 }
