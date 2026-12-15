@@ -178,6 +178,8 @@ export async function productTexts(tx: Tx, lines: Row[]): Promise<Map<string, st
 // ------------------------------------------------------------------ drawing helpers
 export class Writer {
   y = 0;
+  /** When false, the signature and seal images are left off (a certificate the user chose to leave unsigned). */
+  showSignature = true;
   constructor(
     readonly pdf: Doc,
     readonly data: PrintData,
@@ -298,8 +300,8 @@ export class Writer {
     pdf.font('Helvetica-Bold').fontSize(8).fillColor(DARK).text(`For ${(str(company.legalName) || str(company.name)).toUpperCase()}`, x, y, { width: w, align: 'center' });
     const top = pdf.y + 4;
     const boxH = 56;
-    if (images.seal) pdf.image(this.img(images.seal), x + w / 2 - 75, top - 4, { fit: [64, 64] });
-    if (images.signature) pdf.image(this.img(images.signature), x + w / 2 - 50, top, { fit: [130, boxH - 8], align: 'center', valign: 'center' });
+    if (this.showSignature && images.seal) pdf.image(this.img(images.seal), x + w / 2 - 75, top - 4, { fit: [64, 64] });
+    if (this.showSignature && images.signature) pdf.image(this.img(images.signature), x + w / 2 - 50, top, { fit: [130, boxH - 8], align: 'center', valign: 'center' });
     let sy = top + boxH;
     if (company.signatoryName) {
       pdf.font('Helvetica-Bold').fontSize(8).fillColor(DARK).text(str(company.signatoryName), x, sy, { width: w, align: 'center' });
@@ -376,7 +378,7 @@ export class Writer {
 }
 
 /** Several titled sections in one PDF (a certificate set): each starts on a new page with its own title. */
-export function renderSections(data: PrintData, sections: { title: string; build: (w: Writer, pdf: Doc) => void }[], docTitle: string): Promise<Buffer> {
+export function renderSections(data: PrintData, sections: { title: string; build: (w: Writer, pdf: Doc) => void; signature?: boolean }[], docTitle: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const pdf = new PDFDocument({ size: 'A4', margin: 36, bufferPages: true, info: { Title: docTitle, Author: str(data.company.legalName) } });
     const chunks: Buffer[] = [];
@@ -388,6 +390,7 @@ export function renderSections(data: PrintData, sections: { title: string; build
       sections.forEach((sec, i) => {
         if (i > 0) pdf.addPage();
         w.title = sec.title;
+        w.showSignature = sec.signature !== false;
         w.header();
         sec.build(w, pdf);
       });

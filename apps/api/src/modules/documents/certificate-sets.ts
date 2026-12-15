@@ -615,7 +615,7 @@ async function setPdf(tx: Tx, ctx: RequestContext, set: Row, only?: string) {
       else if (s.layout === 'annexure') annexure(w, { ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date });
       else billOfExchange(w, { ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, body);
     };
-    return { title: s.title, build };
+    return { title: s.title, build, signature: st.signature !== false };
   });
   // certificates print the company logo, never a full-width letterhead (like the invoice)
   src.data.images = { ...src.data.images, letterhead: null };
@@ -640,16 +640,17 @@ async function setWord(tx: Tx, ctx: RequestContext, set: Row, kind: 'annexure' |
   const safe = src.invoice.number.replace(/[^A-Za-z0-9-]+/g, '_');
   if (kind === 'annexure') {
     const st = sectionState(states, 'annexure_1');
-    const body = await annexureDocx({ ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date }, company, sig, header);
+    // the Annexure is content only — no company letterhead, logo or footer (header = null)
+    const body = await annexureDocx({ ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date }, company, st.signature === false ? null : sig, null);
     return { filename: `Annexure_1_${safe}.docx`, body };
   }
   const st = sectionState(states, 'bill_of_exchange');
-  const body = await billOfExchangeDocx({ ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, company, sig, header);
+  const body = await billOfExchangeDocx({ ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, company, st.signature === false ? null : sig, header);
   return { filename: `Bill_of_exchange_${safe}.docx`, body };
 }
 
 // ------------------------------------------------------------------ routes
-const sectionSchema = z.object({ included: z.boolean(), date: z.string().regex(ymd).nullable().optional(), body: z.string().max(8000).nullable().optional() });
+const sectionSchema = z.object({ included: z.boolean(), date: z.string().regex(ymd).nullable().optional(), body: z.string().max(8000).nullable().optional(), signature: z.boolean().optional() });
 const updateSchema = z.object({
   setDate: z.string().regex(ymd).optional(),
   fields: z.record(z.string().max(60), z.string().max(8000)).optional(),

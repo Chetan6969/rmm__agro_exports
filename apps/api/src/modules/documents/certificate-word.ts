@@ -20,6 +20,19 @@ const para = (children: TextRun[] | string, opts: { bold?: boolean; align?: (typ
   });
 const heading = (text: string) => para(text, { bold: true, spaceBefore: 120, spaceAfter: 40 });
 
+// Fields the user fills in from the LC copy: a value prints as typed, a blank prints as a highlighted
+// placeholder so it is obvious what to paste (and easy to find) when the Word file is opened.
+const HIGHLIGHT = 'yellow';
+const placeholderRun = (text: string) => new TextRun({ text, italics: true, highlight: HIGHLIGHT, size: BODY, font: FONT });
+/** A value run (bold by default), or a highlighted placeholder when the value is blank. */
+const fillRun = (text: unknown, placeholder: string, bold = true) =>
+  str(text).trim() ? run(str(text).trim(), { bold }) : placeholderRun(placeholder);
+/** An address block as one paragraph per line, or a single highlighted placeholder paragraph when blank. */
+const fillBlock = (value: unknown, placeholder: string): Paragraph[] => {
+  const lines = str(value).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  return lines.length ? lines.map((l) => para(l, { spaceAfter: 0 })) : [new Paragraph({ spacing: { after: 0 }, children: [placeholderRun(placeholder)] })];
+};
+
 const noBorder = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
 const thin = { style: BorderStyle.SINGLE, size: 4, color: '888888' };
 const cellBorders = { top: thin, bottom: thin, left: thin, right: thin };
@@ -99,9 +112,16 @@ function headerParas(h?: DocHeader | null): Paragraph[] {
   if (h.logo) {
     try {
       const sz = imageSize(h.logo);
-      const width = sz.w / sz.h >= 1.8 ? 330 : 150;
+      // top-right, kept small (like the invoice): fit inside ~150 x 54, aspect preserved, so a square
+      // logo does not come out big and centred.
+      let width = 150;
+      let height = Math.round((width * sz.h) / sz.w);
+      if (height > 54) {
+        height = 54;
+        width = Math.round((height * sz.w) / sz.h);
+      }
       const type = h.logo.length > 2 && h.logo[0] === 0xff && h.logo[1] === 0xd8 ? 'jpg' : 'png';
-      out.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 40 }, children: [new ImageRun({ type, data: h.logo, transformation: { width, height: Math.max(30, Math.round((width * sz.h) / sz.w)) } })] }));
+      out.push(new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 40 }, children: [new ImageRun({ type, data: h.logo, transformation: { width, height: Math.max(24, height) } })] }));
       logoDrawn = true;
     } catch {
       /* fall through to the name */
@@ -289,7 +309,16 @@ export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | n
     para('BILL OF EXCHANGE', { bold: true, align: AlignmentType.CENTER, size: 26, spaceAfter: 200 }),
     new Paragraph({
       spacing: { after: 160 },
-      children: [run('DRAWN UNDER LC NO.: '), run(`${v.lc_no} `, { bold: true }), run('DATED '), run(`${v.lc_date} `, { bold: true }), run(`OF ${oneLine(v.dispatch_address)}.`)],
+      alignment: AlignmentType.JUSTIFIED,
+      children: [
+        run('DRAWN UNDER LC NO.: '),
+        fillRun(v.lc_no, '[LC NO.]'),
+        run(' DATED '),
+        fillRun(v.lc_date, '[LC DATE]'),
+        run(' OF '),
+        fillRun(oneLine(v.dispatch_address), '[PASTE LC ISSUING BANK NAME & FULL ADDRESS FROM THE LC COPY]', false),
+        run('.'),
+      ],
     }),
     new Paragraph({ spacing: { after: 120 }, children: [run('EXCHANGE FOR '), run(`${v.currency_symbol}  :  `), run(v.invoice_amount, { bold: true })] }),
     new Paragraph({
@@ -298,9 +327,9 @@ export async function billOfExchangeDocx(v: V, company: string, sig?: Buffer | n
     }),
     body,
     para('DRAWEE', { bold: true, spaceBefore: 120 }),
-    ...str(v.drawee || 'THE AL INMA BANK\nRIYADH\nSAUDI ARABIA').split('\n').map((l) => para(l, { spaceAfter: 0 })),
+    ...fillBlock(v.drawee, '[DRAWEE — BANK NAME & ADDRESS, e.g. THE AL INMA BANK (SNB), RIYADH, SAUDI ARABIA]'),
     para('TO', { bold: true, spaceBefore: 120 }),
-    ...oneLine(v.dispatch_address).split(', ').reduce<string[][]>((acc, part, i) => { if (i % 2 === 0) acc.push([part]); else acc[acc.length - 1].push(part); return acc; }, []).map((p) => para(p.join(', '), { spaceAfter: 0 })),
+    ...fillBlock(v.dispatch_address, '[PASTE LC ISSUING BANK NAME & FULL ADDRESS FROM THE LC COPY]'),
     ...signatureBlock(company, sig),
   ];
   return build(children);

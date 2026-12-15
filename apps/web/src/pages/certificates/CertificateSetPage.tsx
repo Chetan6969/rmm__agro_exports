@@ -337,6 +337,10 @@ export function CertificateSetPage() {
             </h2>
             <Badge>{sec.title}</Badge>
             <span className="ml-auto flex items-center gap-2">
+              <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600" title="Untick to leave the signature (and seal) off this certificate">
+                <input type="checkbox" disabled={!canEdit} checked={st.signature !== false} onChange={(e) => setState(sec.key, { signature: e.target.checked })} className="size-4 accent-emerald-600" aria-label="Print the signature on this certificate" />
+                Signature
+              </label>
               <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600">
                 Page date
                 <input type="date" disabled={!canEdit} className="field-input w-40" value={st.date ?? ''} onChange={(e) => setState(sec.key, { date: e.target.value || null })} title="Blank = the set's date" />
