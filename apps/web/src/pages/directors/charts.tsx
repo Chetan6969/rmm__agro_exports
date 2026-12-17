@@ -4,6 +4,7 @@
  *  - MonthlyBars3D: grouped isometric 3D columns, one group per month, one bar per country.
  */
 import { useMemo } from 'react';
+import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { COLORS, compact, money, NoData } from '../../components/mis';
 
 export interface GeoCountry {
@@ -224,5 +225,62 @@ export function MonthlyBars3D({ data, unit, ccy }: { data: GeoSeries; unit: 'mon
         ))}
       </div>
     </div>
+  );
+}
+
+export interface TrendMonth {
+  ym: string;
+  label: string;
+  invoiced: number;
+  received: number;
+}
+
+/** 12-month business flow: invoiced (billed) vs received (collected), side-by-side bars. */
+export function TrendBars({ data, ccy }: { data: TrendMonth[]; ccy: 'USD' | 'INR' }) {
+  if (!data.length || data.every((d) => !d.invoiced && !d.received)) return <NoData label="No invoices in the last 12 months yet" />;
+  const fmt = (v: number) => (ccy === 'INR' ? compact(v) : v >= 1000 ? `${(v / 1000).toFixed(v >= 1e6 ? 0 : 1)}k` : String(Math.round(v)));
+  return (
+    <ResponsiveContainer width="100%" height={280}>
+      <BarChart data={data} margin={{ top: 8, right: 8, left: 2, bottom: 0 }} barGap={2} barCategoryGap="22%">
+        <defs>
+          <linearGradient id="grad-inv" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#6366f1" />
+            <stop offset="100%" stopColor="#4338ca" />
+          </linearGradient>
+          <linearGradient id="grad-rcv" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#10b981" />
+            <stop offset="100%" stopColor="#047857" />
+          </linearGradient>
+        </defs>
+        <CartesianGrid strokeDasharray="3 3" stroke="#eef2f7" vertical={false} />
+        <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: '#64748b' }} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} interval={0} angle={-30} textAnchor="end" height={44} />
+        <YAxis tickFormatter={fmt} tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} width={44} />
+        <Tooltip cursor={{ fill: '#f1f5f9' }} formatter={(v: number, name) => [money(v, ccy), name]} labelStyle={{ fontWeight: 600 }} />
+        <Legend verticalAlign="top" height={26} iconType="circle" wrapperStyle={{ fontSize: 11.5 }} />
+        <Bar name="Invoiced" dataKey="invoiced" fill="url(#grad-inv)" radius={[4, 4, 0, 0]} maxBarSize={26} />
+        <Bar name="Received" dataKey="received" fill="url(#grad-rcv)" radius={[4, 4, 0, 0]} maxBarSize={26} />
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+/** Donut/pie with a legend and optional custom slice colours (e.g. semantic green/amber/red). */
+export function PieDonut({ data, ccy, unit = 'money', colors }: { data: { name: string; value: number }[]; ccy: 'USD' | 'INR'; unit?: 'money' | 'mt'; colors?: string[] }) {
+  const clean = data.filter((d) => d.value > 0);
+  if (!clean.length) return <NoData label="Nothing to show yet" />;
+  const pal = colors ?? COLORS;
+  const fmt = (v: number) => (unit === 'mt' ? `${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })} MT` : money(v, ccy));
+  return (
+    <ResponsiveContainer width="100%" height={260}>
+      <PieChart>
+        <Pie data={clean} dataKey="value" nameKey="name" innerRadius={58} outerRadius={92} paddingAngle={2} stroke="#fff" strokeWidth={1.5}>
+          {clean.map((_, i) => (
+            <Cell key={i} fill={pal[i % pal.length]} />
+          ))}
+        </Pie>
+        <Tooltip formatter={(v: number, n) => [fmt(v), n]} />
+        <Legend verticalAlign="bottom" height={28} iconType="circle" wrapperStyle={{ fontSize: 11.5 }} />
+      </PieChart>
+    </ResponsiveContainer>
   );
 }
