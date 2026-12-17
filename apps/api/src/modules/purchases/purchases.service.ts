@@ -45,10 +45,18 @@ export const purchaseOrderSchema = z.object({
   category: category.default('PACKAGING'),
   proformaInvoiceId: z.uuid().nullable().optional(),
   deliveryBy: dateStr.nullable().optional(),
+  // Tally-style supplier-PO header fields.
+  paymentTerms: z.string().trim().max(120).nullable().optional(),
+  referenceNo: z.string().trim().max(120).nullable().optional(),
+  referenceDate: dateStr.nullable().optional(),
+  otherReference: z.string().trim().max(120).nullable().optional(),
+  dispatchedThrough: z.string().trim().max(160).nullable().optional(),
+  destination: z.string().trim().max(160).nullable().optional(),
+  termsOfDelivery: z.string().trim().max(200).nullable().optional(),
   status: z.enum(['DRAFT', 'SENT', 'RECEIVED', 'CANCELLED']).default('DRAFT'),
   notes: z.string().max(2000).nullable().optional(),
   lines: z
-    .array(z.object({ description: z.string().trim().min(1, 'Describe the item').max(300), quantity: z.coerce.number().positive('Enter a quantity').max(1e12), unit: z.string().trim().max(12).default('Nos'), rate: amount.default('') }))
+    .array(z.object({ description: z.string().trim().min(1, 'Describe the item').max(300), quantity: z.coerce.number().positive('Enter a quantity').max(1e12), unit: z.string().trim().max(12).default('Nos'), rate: amount.default(''), dueOn: dateStr.nullable().optional() }))
     .min(1, 'Add at least one item')
     .max(60),
 });
@@ -160,7 +168,7 @@ export async function createPurchaseOrder(tx: Tx, ctx: RequestContext, body: unk
   const lines = p.lines.map((l) => ({ ...l, amount: l.rate ? round(mul(String(l.quantity), l.rate, 2), 2) : '0' }));
   const [po] = await tx
     .insert(vendorPos)
-    .values({ companyId, number, poDate: p.poDate, supplierId: p.supplierId, category: p.category, proformaInvoiceId: orderId, status: p.status, deliveryBy: p.deliveryBy ?? null, lines, totalAmount: add(lines.map((l) => l.amount), 2), notes: blank(p.notes), createdBy: ctx.userId, updatedBy: ctx.userId })
+    .values({ companyId, number, poDate: p.poDate, supplierId: p.supplierId, category: p.category, proformaInvoiceId: orderId, status: p.status, deliveryBy: p.deliveryBy ?? null, paymentTerms: blank(p.paymentTerms), referenceNo: blank(p.referenceNo), referenceDate: p.referenceDate ?? null, otherReference: blank(p.otherReference), dispatchedThrough: blank(p.dispatchedThrough), destination: blank(p.destination), termsOfDelivery: blank(p.termsOfDelivery), lines, totalAmount: add(lines.map((l) => l.amount), 2), notes: blank(p.notes), createdBy: ctx.userId, updatedBy: ctx.userId })
     .returning();
   await audit(tx, ctx, { entity: 'vendorPos', recordId: po.id, action: 'create', meta: { number, supplierId: p.supplierId, category: p.category } });
   return po;
