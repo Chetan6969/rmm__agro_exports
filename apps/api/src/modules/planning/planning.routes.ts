@@ -43,6 +43,7 @@ import { companies, docTables, inboxItems, masterTables, packagingItems, payment
 import { allocateNumber } from '../numbering.js';
 import { billedByPo } from '../purchases/purchases.routes.js';
 import { orderBuyer, orderBuyerLookup } from '../documents/names.js';
+import { ACCENT, BOTTOM, DARK, GRAY, image, LEFT, MIDX, RIGHT, RULE, Writer, formatDate, type Party, type PrintData } from '../documents/pdf.js';
 import { packKg as kgPerBag } from '@rmm/shared';
 
 type Row = Record<string, unknown>;
@@ -228,64 +229,214 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
   if (!po) throw notFound('Purchase order not found');
   const su = masterTables.suppliers;
   const [s] = (await tx.select().from(su).where(eq(su.id, po.supplierId))) as Row[];
-  const [c] = (await tx.select().from(companies).where(eq(companies.id, po.companyId))) as Row[];
+  const [company] = (await tx.select().from(companies).where(eq(companies.id, po.companyId))) as Row[];
   const order = po.proformaInvoiceId ? await orderHeader(tx, po.proformaInvoiceId).catch(() => null) : null;
-  const pdf = new PDFDocument({ size: 'A4', margin: 40, info: { Title: `Purchase order ${po.number}` } });
-  const chunks: Buffer[] = [];
-  pdf.on('data', (b: Buffer) => chunks.push(b));
-  const done = new Promise<Buffer>((r) => pdf.on('end', () => r(Buffer.concat(chunks))));
-  const L = 40;
-  const W = 515;
-  pdf.font('Helvetica-Bold').fontSize(14).text(str(c?.legalName) || str(c?.name), L, 40, { width: W, align: 'center' });
-  pdf.font('Helvetica').fontSize(8.5).fillColor('#444').text([c?.addressLine1, c?.addressLine2, [c?.city, c?.state, c?.pincode].filter(Boolean).join(', ')].filter(Boolean).join(', '), { width: W, align: 'center' });
-  pdf.text([c?.gstin ? `GSTIN ${c.gstin}` : '', c?.phone ? `Phone ${c.phone}` : '', c?.email ? str(c.email) : ''].filter(Boolean).join('   '), { width: W, align: 'center' });
-  pdf.moveDown(0.8).fillColor('#000').font('Helvetica-Bold').fontSize(13).text('PURCHASE ORDER', { width: W, align: 'center' });
-  const y0 = pdf.y + 10;
-  pdf.font('Helvetica-Bold').fontSize(9).text('Supplier', L, y0);
-  pdf.font('Helvetica').text([str(s?.name), str(s?.address), [s?.city, s?.state].filter(Boolean).join(', '), s?.gstin ? `GSTIN ${s.gstin}` : '', s?.contactPerson ? `Attn: ${s.contactPerson}` : '', s?.phone ? `Phone ${s.phone}` : ''].filter(Boolean).join('\n'), L, y0 + 12, { width: 260 });
-  const kv: [string, string][] = [
-    ['PO no.', po.number],
-    ['Date', po.poDate],
-    ['Delivery by', po.deliveryBy ?? '—'],
-    // a buyer PO is known by its PO no. and the PI it quotes; our own PI by its number
-    ['Against order', order ? (order.orderSource !== 'Our PI' && order.buyerPoRef ? [`Buyer PO ${str(order.buyerPoRef)}`, str(order.ourPiRef)].filter(Boolean).join(' / ') : `${str(order.number)}${order.buyerPoRef ? ` (buyer PO ${str(order.buyerPoRef)})` : ''}`) : '—'],
-  ];
-  kv.forEach(([k, v], i) => {
-    pdf.font('Helvetica-Bold').text(k, 330, y0 + i * 14, { width: 80 });
-    pdf.font('Helvetica').text(v, 410, y0 + i * 14, { width: 145 });
-  });
-  let y = Math.max(pdf.y, y0 + 70) + 14;
-  const cols = [
-    { h: '#', w: 22, a: 'left' as const },
-    { h: 'Description', w: 263, a: 'left' as const },
-    { h: 'Quantity', w: 70, a: 'right' as const },
-    { h: 'Unit', w: 40, a: 'left' as const },
-    { h: 'Rate (Rs.)', w: 55, a: 'right' as const },
-    { h: 'Amount (Rs.)', w: 65, a: 'right' as const },
-  ];
-  const row = (cells: string[], bold = false) => {
-    let x = L;
-    pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
-    const h = Math.max(...cells.map((t, i) => pdf.heightOfString(t, { width: cols[i].w - 6 }))) + 6;
-    cells.forEach((t, i) => {
-      pdf.text(t, x + 3, y + 3, { width: cols[i].w - 6, align: cols[i].a });
-      x += cols[i].w;
-    });
-    pdf.moveTo(L, y + h).lineTo(L + W, y + h).strokeColor('#bbb').stroke();
-    y += h;
+
+  const countryName = async (id: unknown): Promise<string | null> => {
+    if (typeof id !== 'string') return null;
+    const t = masterTables.countries;
+    const [r] = await tx.select({ name: t.name }).from(t).where(eq(t.id, id));
+    return (r?.name as string) ?? null;
   };
-  pdf.moveTo(L, y).lineTo(L + W, y).strokeColor('#888').stroke();
-  row(cols.map((c) => c.h), true);
-  po.lines.forEach((l, i) => row([String(i + 1), l.description, l.quantity.toLocaleString('en-IN'), l.unit, l.rate ? Number(l.rate).toLocaleString('en-IN') : '—', l.amount ? Number(l.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 }) : '—']));
-  row(['', 'Total', '', '', '', Number(po.totalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })], true);
-  if (po.notes) {
-    pdf.font('Helvetica').fontSize(9).text(po.notes, L, y + 12, { width: W });
-    y = pdf.y;
-  }
-  pdf.font('Helvetica-Bold').fontSize(9).text(`for ${str(c?.legalName) || str(c?.name)}`, 330, y + 40, { width: 225, align: 'right' });
-  pdf.font('Helvetica').text('Authorised signatory', 330, y + 80, { width: 225, align: 'right' });
-  pdf.end();
-  return { name: `PO_${po.number.replace(/[^A-Za-z0-9-]+/g, '_')}.pdf`, body: await done };
+  const companyCountry = await countryName(company?.countryId);
+  const [logo, letterhead, footer, signature, seal] = await Promise.all(
+    [company?.logoFileId, company?.letterheadFileId, company?.footerFileId, company?.signatureFileId, company?.sealFileId].map((fid) => image(tx, fid)),
+  );
+  // Exporter/company address lines; the contacts (GSTIN, phone, email, IEC) print in the footer.
+  const companyLines = [
+    str(company?.addressLine1),
+    str(company?.addressLine2),
+    [company?.city, company?.state, company?.pincode].filter(Boolean).join(', '),
+    companyCountry ?? '',
+  ].filter((l) => l.trim());
+
+  // A minimal PrintData so the Purchase order can reuse the shared document Writer
+  // (logo top-right, company footer on every page, signature + seal block).
+  const data = {
+    def: { label: 'Purchase order' },
+    doc: { documentNumber: po.number, lines: [], terms: [], containers: [] },
+    company,
+    companyLines,
+    companyCountry,
+    images: { logo, letterhead, footer, signature, seal },
+    parties: { buyer: null, consignee: null, notify: null },
+    bank: null,
+    currency: { code: 'INR', symbol: '₹' },
+  } as unknown as PrintData;
+
+  const supplier: Party = {
+    name: str(s?.name),
+    lines: [
+      str(s?.address),
+      [s?.city, s?.state].filter(Boolean).join(', '),
+      s?.gstin ? `GSTIN: ${str(s.gstin)}` : '',
+      s?.contactPerson ? `Attn: ${str(s.contactPerson)}` : '',
+      s?.phone ? `Tel: ${str(s.phone)}` : '',
+    ]
+      .flatMap((l) => l.split(/\r?\n/))
+      .map((l) => l.trim())
+      .filter(Boolean),
+  };
+
+  const inr2 = (v: unknown) => (v === null || v === undefined || v === '' ? '—' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2 }));
+
+  return new Promise<{ name: string; body: Buffer }>((resolve, reject) => {
+    const pdf = new PDFDocument({ size: 'A4', margin: 36, bufferPages: true, info: { Title: `Purchase order ${po.number}`, Author: str(company?.legalName) } });
+    const chunks: Buffer[] = [];
+    pdf.on('data', (b: Buffer) => chunks.push(b));
+    pdf.on('end', () => resolve({ name: `PO_${po.number.replace(/[^A-Za-z0-9-]+/g, '_')}.pdf`, body: Buffer.concat(chunks) }));
+    pdf.on('error', reject);
+    try {
+      const w = new Writer(pdf, data, 'PURCHASE ORDER');
+      w.header();
+
+      // Supplier (left) and the PO reference (right), as two headed columns.
+      const top = w.y + 2;
+      const colW = (RIGHT - LEFT - 24) / 2;
+      const leftEnd = w.party('SUPPLIER', supplier, LEFT, colW, top);
+      const kvRows: [string, unknown][] = [
+        ['PO no.', po.number],
+        ['Date', formatDate(po.poDate)],
+        ['Delivery by', po.deliveryBy ? formatDate(po.deliveryBy) : '—'],
+        // a buyer PO is known by its PO no. and the PI it quotes; our own PI by its number
+        [
+          'Against order',
+          order
+            ? order.orderSource !== 'Our PI' && order.buyerPoRef
+              ? [`Buyer PO ${str(order.buyerPoRef)}`, str(order.ourPiRef)].filter(Boolean).join(' / ')
+              : `${str(order.number)}${order.buyerPoRef ? ` (buyer PO ${str(order.buyerPoRef)})` : ''}`
+            : '—',
+        ],
+      ];
+      const ry = w.heading('ORDER DETAILS', LEFT + colW + 24, colW, top);
+      const rightEnd = w.kv(kvRows, LEFT + colW + 24, colW, ry, 68);
+      w.y = Math.max(leftEnd, rightEnd) + 12;
+
+      // Goods table: packaging lines (#, Description, Quantity, Unit, Rate, Amount).
+      // Column geometry: #, Description, Quantity, Unit, Rate, Amount.
+      const col = {
+        sno: LEFT,
+        desc: LEFT + 22,
+        qty: { x: LEFT + 289, w: 66 },
+        unit: { x: LEFT + 359, w: 38 },
+        rate: { x: LEFT + 399, w: 56 },
+        amt: { x: LEFT + 459, w: RIGHT - (LEFT + 459) },
+      };
+      const descW = col.qty.x - col.desc - 6;
+      const head = () => {
+        pdf.font('Helvetica-Bold').fontSize(7.8).fillColor(GRAY);
+        pdf.text('#', col.sno, w.y, { width: 18 });
+        pdf.text('Description', col.desc, w.y, { width: descW });
+        pdf.text('Quantity', col.qty.x, w.y, { width: col.qty.w, align: 'right' });
+        pdf.text('Unit', col.unit.x, w.y, { width: col.unit.w });
+        pdf.text('Rate (Rs.)', col.rate.x, w.y, { width: col.rate.w, align: 'right' });
+        pdf.text('Amount (Rs.)', col.amt.x, w.y, { width: col.amt.w, align: 'right' });
+        w.y = pdf.y + 3;
+        w.rule('#6f7f93', 0.7);
+        w.y += 4;
+      };
+
+      // Each line reads "<component> for <PACKAGING TYPE> (incl. N% spare)". Drop the spare note
+      // (the quantities already include the spare), group the components under their packaging type,
+      // and print the component — the major name — in bold under a bold heading.
+      const cleanDesc = (d: string) => d.replace(/\(\s*incl\.?\s*[\d.]+\s*%\s*spare\s*\)/gi, '').replace(/\s+/g, ' ').trim();
+      const groups: { name: string; items: (Row & { label: string })[] }[] = [];
+      const byName = new Map<string, (Row & { label: string })[]>();
+      for (const l of po.lines) {
+        const c = cleanDesc(str(l.description));
+        const at = c.indexOf(' for ');
+        const name = at === -1 ? '' : c.slice(at + 5).trim();
+        const label = at === -1 ? c : c.slice(0, at).trim();
+        const key = name || `__solo_${groups.length}`;
+        let arr = byName.get(key);
+        if (!arr) {
+          arr = [];
+          byName.set(key, arr);
+          groups.push({ name, items: arr });
+        }
+        arr.push({ ...l, label });
+      }
+
+      const groupHeading = (name: string) => {
+        const h = pdf.font('Helvetica-Bold').fontSize(8.8).heightOfString(name, { width: RIGHT - col.sno }) + 8;
+        if (w.y + h + 16 > BOTTOM) {
+          pdf.addPage();
+          w.header(true);
+          head();
+        }
+        w.y += 4;
+        pdf.font('Helvetica-Bold').fontSize(8.8).fillColor(ACCENT).text(name, col.sno, w.y, { width: RIGHT - col.sno });
+        w.y = pdf.y + 3;
+        pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.3).stroke(RULE);
+        w.y += 3;
+      };
+      const itemRow = (no: string, label: string, qty: string, unit: string, rate: string, amt: string, indent: boolean) => {
+        const dx = col.desc + (indent ? 10 : 0);
+        const dw = col.qty.x - dx - 6;
+        const h = Math.max(pdf.font('Helvetica-Bold').fontSize(8.3).heightOfString(label, { width: dw }), 10) + 6;
+        if (w.y + h > BOTTOM) {
+          pdf.addPage();
+          w.header(true);
+          head();
+        }
+        const top = w.y + 2;
+        pdf.font('Helvetica').fontSize(8.3).fillColor(GRAY).text(no, col.sno, top, { width: 18 });
+        pdf.font('Helvetica-Bold').fontSize(8.3).fillColor(DARK).text(label, dx, top, { width: dw });
+        pdf.font('Helvetica').fontSize(8.3).fillColor(DARK);
+        pdf.text(qty, col.qty.x, top, { width: col.qty.w, align: 'right' });
+        pdf.text(unit, col.unit.x, top, { width: col.unit.w });
+        pdf.text(rate, col.rate.x, top, { width: col.rate.w, align: 'right' });
+        pdf.text(amt, col.amt.x, top, { width: col.amt.w, align: 'right' });
+        w.y += h;
+        pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.4).stroke(RULE);
+      };
+
+      w.ensure(44);
+      head();
+      let n = 0;
+      for (const g of groups) {
+        if (g.name) groupHeading(g.name);
+        for (const l of g.items) {
+          n += 1;
+          itemRow(
+            String(n),
+            l.label,
+            Number(l.quantity).toLocaleString('en-IN'),
+            str(l.unit),
+            l.rate ? Number(l.rate).toLocaleString('en-IN') : '—',
+            l.amount ? inr2(l.amount) : '—',
+            !!g.name,
+          );
+        }
+      }
+      // Total
+      if (w.y + 16 > BOTTOM) {
+        pdf.addPage();
+        w.header(true);
+        head();
+      }
+      pdf.font('Helvetica-Bold').fontSize(8.5).fillColor(DARK).text('Total', col.desc, w.y + 3, { width: descW });
+      pdf.font('Helvetica-Bold').fontSize(8.5).fillColor(DARK).text(inr2(po.totalAmount), col.amt.x, w.y + 3, { width: col.amt.w, align: 'right' });
+      w.y += 16;
+      pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.7).stroke('#6f7f93');
+
+      if (po.notes) {
+        w.y += 10;
+        w.ensure(40);
+        pdf.font('Helvetica').fontSize(8.3).fillColor(DARK).text(str(po.notes), LEFT, w.y, { width: RIGHT - LEFT });
+        w.y = pdf.y;
+      }
+
+      // Company signature + seal block, bottom-right.
+      w.ensure(96);
+      w.signature(MIDX, RIGHT - MIDX, w.y + 24);
+
+      w.footers();
+      pdf.end();
+    } catch (e) {
+      reject(e);
+    }
+  });
 }
 
 // ------------------------------------------------------------------ plan as Excel

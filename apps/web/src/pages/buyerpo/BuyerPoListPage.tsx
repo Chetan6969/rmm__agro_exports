@@ -3,10 +3,12 @@
  * and it becomes a Buyer PO with its LC, plan, packaging and lots.
  */
 import { formatAmount } from '@rmm/shared';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { ChevronRight, FileUp, Search, UploadCloud } from 'lucide-react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronRight, FileUp, Search, Trash2, UploadCloud } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { toast } from 'sonner';
+import { ConfirmDialog } from '../../components/Modal';
 import { Badge, Card, ErrorBox, PageHeader, Spinner } from '../../components/ui';
 import { api, qs } from '../../lib/api';
 import { showError } from '../../lib/notify';
@@ -22,6 +24,9 @@ export function BuyerPoListPage() {
   const debounced = useDebounced(search);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
+  const [del, setDel] = useState<OrderRow | null>(null);
+  const queryClient = useQueryClient();
+  const canDelete = can('sales.proformaInvoices', 'delete');
   const input = useRef<HTMLInputElement>(null);
   const q = useQuery({
     queryKey: ['order-files', 'all', 'po', debounced],
@@ -124,8 +129,24 @@ export function BuyerPoListPage() {
                     <td className="px-3 py-2.5">
                       <Badge tone={next.tone}>{next.label}</Badge>
                     </td>
-                    <td className="px-2">
-                      <ChevronRight className="size-4 text-slate-400" />
+                    <td className="px-2 whitespace-nowrap text-right">
+                      <span className="inline-flex items-center gap-1">
+                        {canDelete && (
+                          <button
+                            type="button"
+                            title="Delete this PO"
+                            aria-label={`Delete ${r.buyerPoRef || r.number}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDel(r);
+                            }}
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="size-4" />
+                          </button>
+                        )}
+                        <ChevronRight className="size-4 text-slate-400" />
+                      </span>
                     </td>
                   </tr>
                 );
@@ -134,6 +155,20 @@ export function BuyerPoListPage() {
           </table>
         </Card>
       )}
+      <ConfirmDialog
+        open={!!del}
+        title={`Delete PO ${del?.buyerPoRef || del?.number || ''}?`}
+        message="It moves to the recycle bin and can be restored. The reason is kept in the audit log."
+        confirmLabel="Delete"
+        danger
+        requireReason
+        onClose={() => setDel(null)}
+        onConfirm={async (reason) => {
+          await api.del(`/documents/proformaInvoices/${del!.id}`, { reason });
+          toast.success('Moved to the recycle bin');
+          await queryClient.invalidateQueries({ queryKey: ['order-files'] });
+        }}
+      />
     </div>
     </div>
   );
