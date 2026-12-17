@@ -5,14 +5,14 @@
  * default, so they never see this screen or its data.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Banknote, CalendarClock, PackageX, Wallet } from 'lucide-react';
+import { AlertTriangle, Banknote, CalendarClock, Package, Ship, Users, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
-import { Kpi, money, num, Panel } from '../../components/mis';
-import { SimpleTable } from '../../components/MisPage';
+import { COLORS, Kpi, money, num, Panel } from '../../components/mis';
+import { HBar, SimpleTable } from '../../components/MisPage';
 import { Button, ErrorBox, PageHeader, Spinner } from '../../components/ui';
-import { CountryBubbles, MonthlyBars3D, type GeoCountry, type GeoSeries } from './charts';
+import { CountryBubbles, MonthlyBars3D, PieDonut, TrendBars, type GeoCountry, type GeoSeries, type TrendMonth } from './charts';
 
 type Bucket = { bucket: string; count: number; pending_rpt?: string; qty_mt?: string; containers?: number };
 interface Dashboard {
@@ -28,6 +28,13 @@ interface Dashboard {
 }
 interface Member { userId: string; username: string; fullName: string; addedAt: string }
 interface Geo { currency: 'USD' | 'INR'; countries: GeoCountry[]; money: GeoSeries; goods: GeoSeries }
+interface Analytics {
+  currency: 'USD' | 'INR';
+  counts: { invoices: number; buyers: number; orders: number };
+  topBuyers: { name: string; value: number; invoices: number }[];
+  byProduct: { name: string; mt: number; value: number }[];
+  monthly: TrendMonth[];
+}
 
 /** Small two-way segmented toggle (Money / Goods) used on the country charts. */
 function Seg({ value, onChange }: { value: 'money' | 'goods'; onChange: (v: 'money' | 'goods') => void }) {
@@ -76,6 +83,11 @@ export function DirectorsPage() {
     queryFn: () => api.get<Geo>(`/directors/geo?ccy=${ccy}`),
     enabled: isDirector && !!session?.activeCompany,
   });
+  const an = useQuery({
+    queryKey: ['directors', 'analytics', ccy, session?.activeCompany?.id],
+    queryFn: () => api.get<Analytics>(`/directors/analytics?ccy=${ccy}`),
+    enabled: isDirector && !!session?.activeCompany,
+  });
 
   // Hard client-side guard (the API enforces it too): non-directors never see this board.
   if (!session?.user || !isDirector) {
@@ -100,6 +112,21 @@ export function DirectorsPage() {
   const received = num(d?.receivables.received_rpt);
   const outstanding = invoiced - received;
   const dueSoon = recvTotal('d7') + recvTotal('d14') + recvTotal('d30');
+  const overdue = recvTotal('overdue');
+  const pipeMt = (d?.pipeline ?? []).reduce((s, b) => s + num(b.qty_mt), 0);
+  const pipeCntr = (d?.pipeline ?? []).reduce((s, b) => s + (b.containers ?? 0), 0);
+  const a = an.data;
+  const mt = (v: number) => `${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })} MT`;
+  const paymentStatus = [
+    { name: 'Received', value: received },
+    { name: 'Outstanding', value: Math.max(0, outstanding - overdue) },
+    { name: 'Overdue', value: overdue },
+  ];
+  // Export value by country (top 7 + Other), for the donut.
+  const countryValue = (geo.data?.countries ?? []).map((c) => ({ name: c.country, value: c.invoiced_rpt })).filter((c) => c.value > 0.5).sort((x, y) => y.value - x.value);
+  const countryTop = countryValue.slice(0, 7);
+  const countryRest = countryValue.slice(7);
+  if (countryRest.length) countryTop.push({ name: `Other (${countryRest.length})`, value: countryRest.reduce((s, c) => s + c.value, 0) });
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-slate-50">
@@ -119,11 +146,36 @@ export function DirectorsPage() {
           q.error ? <div className="p-6"><ErrorBox error={q.error} /></div> : <Spinner label="Loading…" />
         ) : (
           <div className="space-y-4 p-4 sm:p-5">
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <Kpi label="Received so far" value={money(received, ccy)} tone="emerald" icon={<Banknote className="size-5" />} sub="Payments recorded against invoices" />
-              <Kpi label="Outstanding" value={money(outstanding, ccy)} tone="sky" icon={<Wallet className="size-5" />} sub={`Invoiced ${money(invoiced, ccy)}`} />
-              <Kpi label="Overdue" value={money(recvTotal('overdue'), ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} />
-              <Kpi label="Due in 30 days" value={money(dueSoon, ccy)} tone="amber" icon={<CalendarClock className="size-5" />} sub="Coming up for payment" />
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+              <Kpi label="Export value" value={money(invoiced, ccy)} tone="indigo" icon={<Banknote className="size-5" />} sub={`${a?.counts.invoices ?? 0} invoices billed`} />
+              <Kpi label="Received so far" value={money(received, ccy)} tone="emerald" icon={<Wallet className="size-5" />} sub={invoiced > 0 ? `${Math.round((received / invoiced) * 100)}% collected` : 'Payments recorded'} />
+              <Kpi label="Outstanding" value={money(outstanding, ccy)} tone="sky" icon={<CalendarClock className="size-5" />} sub={`${money(dueSoon, ccy)} due in 30d`} />
+              <Kpi label="Overdue" value={money(overdue, ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} />
+              <Kpi label="In pipeline" value={mt(pipeMt)} tone="violet" icon={<Ship className="size-5" />} sub={`${pipeCntr} containers to ship`} />
+              <Kpi label="Buyers" value={String(a?.counts.buyers ?? 0)} tone="teal" icon={<Users className="size-5" />} sub={`${a?.counts.orders ?? 0} open orders`} />
+            </div>
+
+            {/* Money at a glance: where it stands, and the 12-month flow */}
+            <div className="grid gap-4 xl:grid-cols-3">
+              <Panel title="Payment status" subtitle={`How the invoiced ${money(invoiced, ccy)} splits (${ccy})`}>
+                <PieDonut data={paymentStatus} ccy={ccy} colors={['#10b981', '#f59e0b', '#ef4444']} />
+              </Panel>
+              <Panel className="xl:col-span-2" title="12-month business flow" subtitle={`Invoiced vs received per month (${ccy})`}>
+                {an.isLoading ? <Spinner label="Loading…" /> : an.error ? <ErrorBox error={an.error} /> : <TrendBars data={a?.monthly ?? []} ccy={ccy} />}
+              </Panel>
+            </div>
+
+            {/* Who & what: country, buyers, products */}
+            <div className="grid gap-4 xl:grid-cols-3">
+              <Panel title="Export value by country" subtitle={`Share of invoiced value (${ccy})`}>
+                {geo.isLoading ? <Spinner label="Loading…" /> : <PieDonut data={countryTop} ccy={ccy} colors={COLORS} />}
+              </Panel>
+              <Panel title="Top buyers" subtitle={`By invoiced value (${ccy})`}>
+                {an.isLoading ? <Spinner label="Loading…" /> : <HBar data={(a?.topBuyers ?? []).map((b) => ({ name: b.name, value: b.value }))} fmt={(v) => money(v, ccy)} height={260} width={120} />}
+              </Panel>
+              <Panel title="Goods by product" subtitle="Net weight shipped/billed (MT)">
+                {an.isLoading ? <Spinner label="Loading…" /> : <PieDonut data={(a?.byProduct ?? []).map((p) => ({ name: p.name, value: p.mt }))} ccy={ccy} unit="mt" colors={COLORS} />}
+              </Panel>
             </div>
 
             <div className="grid gap-4 xl:grid-cols-2">

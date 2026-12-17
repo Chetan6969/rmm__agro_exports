@@ -286,6 +286,110 @@ async function geo(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
   });
 }
 
+/** Richer MIS: top buyers, goods by product, a 12-month invoiced-vs-received trend, and headline counts. */
+async function analytics(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
+  if (ccy === 'USD') {
+    const [first] = (await inTenantTx(ctx, (tx) =>
+      tx.execute(sql`select to_char(min(document_date), 'YYYY-MM-DD') as d from commercial_invoices where deleted_at is null`),
+    )) as unknown as { d: string | null }[];
+    if (first?.d) await ensureUsdHistory(first.d);
+  }
+  const ciFx = fx('ci', ccy);
+
+  return inTenantTx(ctx, async (tx) => {
+    const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
+    const one = async (q: ReturnType<typeof sql>) => (await rows(q))[0] ?? {};
+    const n = (v: unknown) => Number(v ?? 0);
+    const r2 = (x: number) => Math.round(x * 100) / 100;
+
+    // Top buyers by invoiced value (reporting currency).
+    const buyersRaw = await rows(sql`
+      select coalesce(cust.name, nullif(ci.buyer_id_text, ''), '-') as name,
+             coalesce(sum(ci.invoice_total * ${ciFx}), 0)::float8 as value,
+             count(*)::int as invoices
+        from commercial_invoices ci
+        left join customers cust on cust.id = ci.buyer_id
+       where ci.deleted_at is null and ci.status <> 'CANCELLED'
+       group by 1`);
+
+    // Goods by product: net weight (MT) + invoiced value, from the invoice lines.
+    const productsRaw = await rows(sql`
+      select coalesce(pr.name, '-') as name,
+             coalesce(sum(l.quantity_mt), 0)::float8 as mt,
+             coalesce(sum(l.amount * ${ciFx}), 0)::float8 as value
+        from commercial_invoice_lines l
+        join commercial_invoices ci on ci.id = l.document_id
+        left join products pr on pr.id = l.product_id
+       where ci.deleted_at is null and ci.status <> 'CANCELLED'
+       group by 1`);
+
+    // 12-month trend: invoiced (by invoice date) and received (by payment date).
+    const invMonthly = await rows(sql`
+      select to_char(date_trunc('month', ci.document_date), 'YYYY-MM') as ym,
+             coalesce(sum(ci.invoice_total * ${ciFx}), 0)::float8 as v
+        from commercial_invoices ci
+       where ci.deleted_at is null and ci.status <> 'CANCELLED'
+         and ci.document_date >= (date_trunc('month', current_date) - interval '11 months')::date
+       group by 1`);
+    const rcvMonthly = await rows(sql`
+      select to_char(date_trunc('month', p.payment_date), 'YYYY-MM') as ym,
+             coalesce(sum(p.amount * ${ciFx}), 0)::float8 as v
+        from payments p
+        join commercial_invoices ci on ci.id = p.commercial_invoice_id
+       where p.deleted_at is null and ci.deleted_at is null and ci.status <> 'CANCELLED'
+         and p.payment_date >= (date_trunc('month', current_date) - interval '11 months')::date
+       group by 1`);
+
+    // Headline counts.
+    const counts = await one(sql`
+      select count(*)::int as invoices,
+             count(distinct coalesce(cust.name, nullif(ci.buyer_id_text, ''), ci.id::text)) as buyers
+        from commercial_invoices ci
+        left join customers cust on cust.id = ci.buyer_id
+       where ci.deleted_at is null and ci.status <> 'CANCELLED'`);
+    const openOrders = await one(sql`
+      select count(*)::int as orders
+        from proforma_invoices pi
+       where pi.deleted_at is null and pi.status = 'CONFIRMED'`);
+
+    // Rank + lump the long tail into "Other" so the pie/bar stays readable.
+    const rank = (list: Record<string, unknown>[], valueKey: string, topN: number) => {
+      const sorted = [...list].sort((a, b) => n(b[valueKey]) - n(a[valueKey]));
+      const top = sorted.slice(0, topN);
+      const rest = sorted.slice(topN);
+      const out = top.map((r) => ({ ...r }));
+      if (rest.length) {
+        const lump: Record<string, unknown> = { name: `Other (${rest.length})` };
+        for (const k of Object.keys(list[0] ?? {})) if (k !== 'name') lump[k] = rest.reduce((s, r) => s + n(r[k]), 0);
+        out.push(lump);
+      }
+      return out;
+    };
+
+    const topBuyers = rank(buyersRaw.filter((b) => n(b.value) > 0.5), 'value', 7).map((b) => ({ name: String(b.name), value: r2(n(b.value)), invoices: n(b.invoices) }));
+    const byProduct = rank(productsRaw.filter((p) => n(p.mt) > 0.001 || n(p.value) > 0.5), 'mt', 7).map((p) => ({ name: String(p.name), mt: Math.round(n(p.mt) * 1000) / 1000, value: r2(n(p.value)) }));
+
+    // 12-month skeleton (oldest → newest), merged with both series.
+    const now = new Date();
+    const invMap = new Map(invMonthly.map((r) => [String(r.ym), n(r.v)]));
+    const rcvMap = new Map(rcvMonthly.map((r) => [String(r.ym), n(r.v)]));
+    const monthly: { ym: string; label: string; invoiced: number; received: number }[] = [];
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      monthly.push({ ym, label: d.toLocaleString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' }), invoiced: r2(invMap.get(ym) ?? 0), received: r2(rcvMap.get(ym) ?? 0) });
+    }
+
+    return {
+      currency: ccy,
+      counts: { invoices: n(counts.invoices), buyers: n(counts.buyers), orders: n(openOrders.orders) },
+      topBuyers,
+      byProduct,
+      monthly,
+    };
+  });
+}
+
 async function listMembers() {
   return db()
     .select({ userId: directors.userId, username: users.username, fullName: users.fullName, addedAt: directors.createdAt })
@@ -307,6 +411,13 @@ export async function directorsRoutes(app: FastifyInstance) {
     requireDirector(ctx);
     requireCompany(ctx);
     return geo(ctx, ccyOf(req.query as Record<string, unknown>));
+  });
+
+  app.get('/directors/analytics', async (req) => {
+    const ctx = requireCtx(req);
+    requireDirector(ctx);
+    requireCompany(ctx);
+    return analytics(ctx, ccyOf(req.query as Record<string, unknown>));
   });
 
   app.get('/directors/members', async (req) => {
