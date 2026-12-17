@@ -153,6 +153,139 @@ async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
   });
 }
 
+/** Country-wise money (receivables) + goods (shipment MT), plus a 6-month outlook, for the charts. */
+async function geo(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
+  if (ccy === 'USD') {
+    const [first] = (await inTenantTx(ctx, (tx) =>
+      tx.execute(sql`select to_char(min(d), 'YYYY-MM-DD') as d from (
+        select min(document_date) as d from commercial_invoices where deleted_at is null
+        union all select min(document_date) from proforma_invoices where deleted_at is null) x`),
+    )) as unknown as { d: string | null }[];
+    if (first?.d) await ensureUsdHistory(first.d);
+  }
+  const ciFx = fx('ci', ccy);
+
+  return inTenantTx(ctx, async (tx) => {
+    const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
+    const n = (v: unknown) => Number(v ?? 0);
+
+    // Money per destination country: invoiced + still-pending (in the reporting currency).
+    const money = await rows(sql`
+      select coalesce(co.name, nullif(ci.destination_country_id_text, ''), 'Other') as country,
+             coalesce(sum(ci.invoice_total * ${ciFx}), 0)::float8 as invoiced,
+             coalesce(sum((ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx}), 0)::float8 as pending
+        from commercial_invoices ci
+        left join countries co on co.id = ci.destination_country_id
+        left join (select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1) pp
+               on pp.commercial_invoice_id = ci.id
+       where ci.deleted_at is null and ci.status <> 'CANCELLED'
+       group by 1`);
+    const recv = await rows(sql`
+      select coalesce(co.name, nullif(ci.destination_country_id_text, ''), 'Other') as country,
+             coalesce(sum(p.amount * ${ciFx}), 0)::float8 as received
+        from payments p
+        join commercial_invoices ci on ci.id = p.commercial_invoice_id
+        left join countries co on co.id = ci.destination_country_id
+       where p.deleted_at is null and ci.deleted_at is null and ci.status <> 'CANCELLED'
+       group by 1`);
+    // Goods still to ship per country (planned / in-progress lots), via the order's destination.
+    const goods = await rows(sql`
+      select coalesce(co.name, nullif(pi.destination_country_id_text, ''), 'Other') as country,
+             coalesce(sum(s.quantity_mt), 0)::float8 as qty_mt,
+             coalesce(sum(s.container_count), 0)::int as containers
+        from shipments s
+        join proforma_invoices pi on pi.id = s.proforma_invoice_id
+        left join countries co on co.id = pi.destination_country_id
+       where s.status in ('PLANNED', 'IN_PROGRESS')
+       group by 1`);
+
+    // Receivables due per month per country (overdue folded into the current month).
+    const moneyMonthly = await rows(sql`
+      with recv as (
+        select (ci.invoice_total - coalesce(pp.paid, 0)) as pending_native,
+               ((ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx}) as pending_rpt,
+               coalesce(co.name, nullif(ci.destination_country_id_text, ''), 'Other') as country,
+               coalesce(ci.payment_due_date, case when ci.bl_date is not null
+                        then (ci.bl_date + make_interval(days => coalesce(pi.lc_tenor_days, 0)))::date end) as due_date
+          from commercial_invoices ci
+          left join proforma_invoices pi on pi.id = ci.proforma_invoice_id
+          left join countries co on co.id = ci.destination_country_id
+          left join (select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1) pp
+                 on pp.commercial_invoice_id = ci.id
+         where ci.deleted_at is null and ci.status <> 'CANCELLED')
+      select to_char(greatest(due_date, date_trunc('month', current_date)::date), 'YYYY-MM') as ym,
+             country, coalesce(sum(pending_rpt), 0)::float8 as v
+        from recv
+       where pending_native > 0.005 and due_date is not null
+         and due_date < (date_trunc('month', current_date) + interval '6 months')::date
+       group by 1, 2`);
+    // Goods (MT) to ship per month per country, by target ship date.
+    const goodsMonthly = await rows(sql`
+      select to_char(greatest(s.target_ship_date, date_trunc('month', current_date)::date), 'YYYY-MM') as ym,
+             coalesce(co.name, nullif(pi.destination_country_id_text, ''), 'Other') as country,
+             coalesce(sum(s.quantity_mt), 0)::float8 as v
+        from shipments s
+        join proforma_invoices pi on pi.id = s.proforma_invoice_id
+        left join countries co on co.id = pi.destination_country_id
+       where s.status in ('PLANNED', 'IN_PROGRESS') and s.target_ship_date is not null
+         and s.target_ship_date < (date_trunc('month', current_date) + interval '6 months')::date
+       group by 1, 2`);
+
+    type C = { country: string; invoiced_rpt: number; pending_rpt: number; received_rpt: number; qty_mt: number; containers: number };
+    const byCountry = new Map<string, C>();
+    const get = (c: string) => {
+      let r = byCountry.get(c);
+      if (!r) { r = { country: c, invoiced_rpt: 0, pending_rpt: 0, received_rpt: 0, qty_mt: 0, containers: 0 }; byCountry.set(c, r); }
+      return r;
+    };
+    for (const m of money) { const r = get(String(m.country)); r.invoiced_rpt = n(m.invoiced); r.pending_rpt = n(m.pending); }
+    for (const m of recv) get(String(m.country)).received_rpt = n(m.received);
+    for (const g of goods) { const r = get(String(g.country)); r.qty_mt = n(g.qty_mt); r.containers = n(g.containers); }
+    const countries = [...byCountry.values()]
+      .filter((c) => c.invoiced_rpt > 0.5 || c.pending_rpt > 0.5 || c.qty_mt > 0.001)
+      .sort((a, b) => b.pending_rpt - a.pending_rpt || b.invoiced_rpt - a.invoiced_rpt)
+      .map((c) => ({
+        country: c.country,
+        invoiced_rpt: Math.round(c.invoiced_rpt * 100) / 100,
+        pending_rpt: Math.round(c.pending_rpt * 100) / 100,
+        received_rpt: Math.round(c.received_rpt * 100) / 100,
+        qty_mt: Math.round(c.qty_mt * 1000) / 1000,
+        containers: c.containers,
+      }));
+
+    // 6-month window from the current month.
+    const now = new Date();
+    const months: { ym: string; label: string }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1));
+      months.push({ ym: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`, label: d.toLocaleString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' }) });
+    }
+    const pivot = (flat: Record<string, unknown>[], topN: number) => {
+      const totals = new Map<string, number>();
+      for (const row of flat) totals.set(String(row.country), (totals.get(String(row.country)) ?? 0) + n(row.v));
+      const series = [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, topN).map(([c]) => c);
+      const setSeries = new Set(series);
+      const cell = new Map<string, number>();
+      let hasOther = false;
+      for (const row of flat) {
+        const inTop = setSeries.has(String(row.country));
+        if (!inTop) hasOther = true;
+        const k = `${row.ym}|${inTop ? String(row.country) : '__other'}`;
+        cell.set(k, (cell.get(k) ?? 0) + n(row.v));
+      }
+      const r2 = (x: number) => Math.round(x * 100) / 100;
+      const out = months.map((mo) => {
+        const values = series.map((c) => r2(cell.get(`${mo.ym}|${c}`) ?? 0));
+        const other = r2(cell.get(`${mo.ym}|__other`) ?? 0);
+        return { ym: mo.ym, label: mo.label, values, other, total: r2(values.reduce((s, x) => s + x, 0) + other) };
+      });
+      return { series, hasOther, months: out };
+    };
+
+    return { currency: ccy, countries, money: pivot(moneyMonthly, 5), goods: pivot(goodsMonthly, 5) };
+  });
+}
+
 async function listMembers() {
   return db()
     .select({ userId: directors.userId, username: users.username, fullName: users.fullName, addedAt: directors.createdAt })
@@ -167,6 +300,13 @@ export async function directorsRoutes(app: FastifyInstance) {
     requireDirector(ctx);
     requireCompany(ctx);
     return dashboard(ctx, ccyOf(req.query as Record<string, unknown>));
+  });
+
+  app.get('/directors/geo', async (req) => {
+    const ctx = requireCtx(req);
+    requireDirector(ctx);
+    requireCompany(ctx);
+    return geo(ctx, ccyOf(req.query as Record<string, unknown>));
   });
 
   app.get('/directors/members', async (req) => {

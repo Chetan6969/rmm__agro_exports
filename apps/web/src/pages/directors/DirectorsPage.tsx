@@ -12,6 +12,7 @@ import { useSession } from '../../lib/session';
 import { Kpi, money, num, Panel } from '../../components/mis';
 import { SimpleTable } from '../../components/MisPage';
 import { Button, ErrorBox, PageHeader, Spinner } from '../../components/ui';
+import { CountryBubbles, MonthlyBars3D, type GeoCountry, type GeoSeries } from './charts';
 
 type Bucket = { bucket: string; count: number; pending_rpt?: string; qty_mt?: string; containers?: number };
 interface Dashboard {
@@ -26,6 +27,20 @@ interface Dashboard {
   unactioned: { total: { count: number; value_rpt: string; qty_mt: string }; orders: Record<string, unknown>[] };
 }
 interface Member { userId: string; username: string; fullName: string; addedAt: string }
+interface Geo { currency: 'USD' | 'INR'; countries: GeoCountry[]; money: GeoSeries; goods: GeoSeries }
+
+/** Small two-way segmented toggle (Money / Goods) used on the country charts. */
+function Seg({ value, onChange }: { value: 'money' | 'goods'; onChange: (v: 'money' | 'goods') => void }) {
+  return (
+    <div className="flex overflow-hidden rounded-md border border-slate-200 text-[11px]">
+      {(['money', 'goods'] as const).map((k) => (
+        <button key={k} onClick={() => onChange(k)} className={`px-2.5 py-1 font-medium ${value === k ? 'bg-slate-700 text-white' : 'bg-white text-slate-500 hover:bg-slate-50'}`}>
+          {k === 'money' ? 'Money' : 'Goods'}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const RECV_BUCKETS: { key: string; label: string; tone?: string }[] = [
   { key: 'overdue', label: 'Overdue', tone: 'text-rose-600' },
@@ -49,9 +64,16 @@ export function DirectorsPage() {
   const { session } = useSession();
   const [ccy, setCcy] = useState<'USD' | 'INR'>('USD');
   const isDirector = !!session?.isDirector;
+  const [bubbleMetric, setBubbleMetric] = useState<'money' | 'goods'>('money');
+  const [barMetric, setBarMetric] = useState<'money' | 'goods'>('money');
   const q = useQuery({
     queryKey: ['directors', 'dashboard', ccy, session?.activeCompany?.id],
     queryFn: () => api.get<Dashboard>(`/directors/dashboard?ccy=${ccy}`),
+    enabled: isDirector && !!session?.activeCompany,
+  });
+  const geo = useQuery({
+    queryKey: ['directors', 'geo', ccy, session?.activeCompany?.id],
+    queryFn: () => api.get<Geo>(`/directors/geo?ccy=${ccy}`),
     enabled: isDirector && !!session?.activeCompany,
   });
 
@@ -102,6 +124,23 @@ export function DirectorsPage() {
               <Kpi label="Outstanding" value={money(outstanding, ccy)} tone="sky" icon={<Wallet className="size-5" />} sub={`Invoiced ${money(invoiced, ccy)}`} />
               <Kpi label="Overdue" value={money(recvTotal('overdue'), ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} />
               <Kpi label="Due in 30 days" value={money(dueSoon, ccy)} tone="amber" icon={<CalendarClock className="size-5" />} sub="Coming up for payment" />
+            </div>
+
+            <div className="grid gap-4 xl:grid-cols-2">
+              <Panel
+                title="Countries — money & goods"
+                subtitle={bubbleMetric === 'money' ? `Each bubble a destination; size = pending receivable (${ccy})` : 'Each bubble a destination; size = goods still to ship (MT)'}
+                right={<Seg value={bubbleMetric} onChange={setBubbleMetric} />}
+              >
+                {geo.isLoading ? <Spinner label="Loading…" /> : geo.error ? <ErrorBox error={geo.error} /> : <CountryBubbles countries={geo.data?.countries ?? []} metric={bubbleMetric} ccy={ccy} />}
+              </Panel>
+              <Panel
+                title="6-month outlook — by country"
+                subtitle={barMetric === 'money' ? `Receivables coming due per month, top countries (${ccy})` : 'Goods to ship per month by target date, top countries (MT)'}
+                right={<Seg value={barMetric} onChange={setBarMetric} />}
+              >
+                {geo.isLoading ? <Spinner label="Loading…" /> : geo.error ? <ErrorBox error={geo.error} /> : geo.data ? <MonthlyBars3D data={barMetric === 'money' ? geo.data.money : geo.data.goods} unit={barMetric === 'money' ? 'money' : 'mt'} ccy={ccy} /> : null}
+              </Panel>
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
