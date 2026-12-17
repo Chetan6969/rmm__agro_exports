@@ -3,10 +3,12 @@
  * Open one to see everything that belongs to it (lots, documents, packaging, freight, payments).
  */
 import { formatAmount } from '@rmm/shared';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { AlertTriangle, ChevronRight, FileUp, Plus, Search } from 'lucide-react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, ChevronRight, FileUp, Plus, Search, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { toast } from 'sonner';
+import { ConfirmDialog } from '../../components/Modal';
 import { Chip, SourceChip, SourceFilter } from '../../components/OrderGroups';
 import { Button, Card, ErrorBox, PageHeader, Spinner } from '../../components/ui';
 import { api, qs } from '../../lib/api';
@@ -31,6 +33,9 @@ export function OrderListPage() {
   const [search, setSearch] = useState(params.get('search') ?? '');
   const debounced = useDebounced(search);
   const [sel, setSel] = useState(0);
+  const [del, setDel] = useState<OrderRow | null>(null);
+  const queryClient = useQueryClient();
+  const canDelete = can('sales.proformaInvoices', 'delete');
   const searchRef = useRef<HTMLInputElement>(null);
   const q = useQuery({
     queryKey: ['order-files', state, source, debounced, page],
@@ -176,8 +181,24 @@ export function OrderListPage() {
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
-                        <ChevronRight className="size-4 text-slate-400" />
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1">
+                          {canDelete && (
+                            <button
+                              type="button"
+                              title="Delete this order / PO"
+                              aria-label={`Delete ${r.number}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDel(r);
+                              }}
+                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="size-4" />
+                            </button>
+                          )}
+                          <ChevronRight className="size-4 text-slate-400" />
+                        </span>
                       </td>
                     </tr>
                   );
@@ -201,6 +222,25 @@ export function OrderListPage() {
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={!!del}
+        title={`Delete order ${del?.number ?? ''}?`}
+        message={
+          <>
+            It moves to the recycle bin and can be restored. The reason is kept in the audit log.
+            {del?.buyerPoRef ? <div className="mt-1 text-slate-500">Buyer PO {del.buyerPoRef}</div> : null}
+          </>
+        }
+        confirmLabel="Delete"
+        danger
+        requireReason
+        onClose={() => setDel(null)}
+        onConfirm={async (reason) => {
+          await api.del(`/documents/proformaInvoices/${del!.id}`, { reason });
+          toast.success('Moved to the recycle bin');
+          await queryClient.invalidateQueries({ queryKey: ['order-files'] });
+        }}
+      />
     </div>
   );
 }
