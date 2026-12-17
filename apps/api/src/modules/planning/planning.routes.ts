@@ -43,7 +43,7 @@ import { companies, docTables, inboxItems, masterTables, packagingItems, payment
 import { allocateNumber } from '../numbering.js';
 import { billedByPo } from '../purchases/purchases.routes.js';
 import { orderBuyer, orderBuyerLookup } from '../documents/names.js';
-import { BOTTOM, DARK, GRAY, image, LEFT, MIDX, RIGHT, RULE, Writer, formatDate, type Party, type PrintData } from '../documents/pdf.js';
+import { ACCENT, BOTTOM, DARK, GRAY, image, LEFT, MIDX, RIGHT, RULE, Writer, formatDate, type Party, type PrintData } from '../documents/pdf.js';
 import { packKg as kgPerBag } from '@rmm/shared';
 
 type Row = Record<string, unknown>;
@@ -313,48 +313,112 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
       w.y = Math.max(leftEnd, rightEnd) + 12;
 
       // Goods table: packaging lines (#, Description, Quantity, Unit, Rate, Amount).
-      const col = [
-        { x: LEFT, w: 20, a: 'left' as const },
-        { x: LEFT + 22, w: 263, a: 'left' as const },
-        { x: LEFT + 289, w: 66, a: 'right' as const },
-        { x: LEFT + 359, w: 38, a: 'left' as const },
-        { x: LEFT + 399, w: 56, a: 'right' as const },
-        { x: LEFT + 459, w: RIGHT - (LEFT + 459), a: 'right' as const },
-      ];
-      const heads = ['#', 'Description', 'Quantity', 'Unit', 'Rate (Rs.)', 'Amount (Rs.)'];
+      // Column geometry: #, Description, Quantity, Unit, Rate, Amount.
+      const col = {
+        sno: LEFT,
+        desc: LEFT + 22,
+        qty: { x: LEFT + 289, w: 66 },
+        unit: { x: LEFT + 359, w: 38 },
+        rate: { x: LEFT + 399, w: 56 },
+        amt: { x: LEFT + 459, w: RIGHT - (LEFT + 459) },
+      };
+      const descW = col.qty.x - col.desc - 6;
       const head = () => {
         pdf.font('Helvetica-Bold').fontSize(7.8).fillColor(GRAY);
-        heads.forEach((h, i) => pdf.text(h, col[i].x, w.y, { width: col[i].w, align: col[i].a }));
+        pdf.text('#', col.sno, w.y, { width: 18 });
+        pdf.text('Description', col.desc, w.y, { width: descW });
+        pdf.text('Quantity', col.qty.x, w.y, { width: col.qty.w, align: 'right' });
+        pdf.text('Unit', col.unit.x, w.y, { width: col.unit.w });
+        pdf.text('Rate (Rs.)', col.rate.x, w.y, { width: col.rate.w, align: 'right' });
+        pdf.text('Amount (Rs.)', col.amt.x, w.y, { width: col.amt.w, align: 'right' });
         w.y = pdf.y + 3;
         w.rule('#6f7f93', 0.7);
         w.y += 4;
       };
-      const rowLine = (cells: string[], bold = false) => {
-        pdf.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3).fillColor(DARK);
-        const h = Math.max(...cells.map((t, i) => pdf.heightOfString(t, { width: col[i].w - 2 }))) + 6;
+
+      // Each line reads "<component> for <PACKAGING TYPE> (incl. N% spare)". Drop the spare note
+      // (the quantities already include the spare), group the components under their packaging type,
+      // and print the component — the major name — in bold under a bold heading.
+      const cleanDesc = (d: string) => d.replace(/\(\s*incl\.?\s*[\d.]+\s*%\s*spare\s*\)/gi, '').replace(/\s+/g, ' ').trim();
+      const groups: { name: string; items: (Row & { label: string })[] }[] = [];
+      const byName = new Map<string, (Row & { label: string })[]>();
+      for (const l of po.lines) {
+        const c = cleanDesc(str(l.description));
+        const at = c.indexOf(' for ');
+        const name = at === -1 ? '' : c.slice(at + 5).trim();
+        const label = at === -1 ? c : c.slice(0, at).trim();
+        const key = name || `__solo_${groups.length}`;
+        let arr = byName.get(key);
+        if (!arr) {
+          arr = [];
+          byName.set(key, arr);
+          groups.push({ name, items: arr });
+        }
+        arr.push({ ...l, label });
+      }
+
+      const groupHeading = (name: string) => {
+        const h = pdf.font('Helvetica-Bold').fontSize(8.8).heightOfString(name, { width: RIGHT - col.sno }) + 8;
+        if (w.y + h + 16 > BOTTOM) {
+          pdf.addPage();
+          w.header(true);
+          head();
+        }
+        w.y += 4;
+        pdf.font('Helvetica-Bold').fontSize(8.8).fillColor(ACCENT).text(name, col.sno, w.y, { width: RIGHT - col.sno });
+        w.y = pdf.y + 3;
+        pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.3).stroke(RULE);
+        w.y += 3;
+      };
+      const itemRow = (no: string, label: string, qty: string, unit: string, rate: string, amt: string, indent: boolean) => {
+        const dx = col.desc + (indent ? 10 : 0);
+        const dw = col.qty.x - dx - 6;
+        const h = Math.max(pdf.font('Helvetica-Bold').fontSize(8.3).heightOfString(label, { width: dw }), 10) + 6;
         if (w.y + h > BOTTOM) {
           pdf.addPage();
           w.header(true);
           head();
         }
-        cells.forEach((t, i) => pdf.text(t, col[i].x, w.y + 2, { width: col[i].w, align: col[i].a }));
+        const top = w.y + 2;
+        pdf.font('Helvetica').fontSize(8.3).fillColor(GRAY).text(no, col.sno, top, { width: 18 });
+        pdf.font('Helvetica-Bold').fontSize(8.3).fillColor(DARK).text(label, dx, top, { width: dw });
+        pdf.font('Helvetica').fontSize(8.3).fillColor(DARK);
+        pdf.text(qty, col.qty.x, top, { width: col.qty.w, align: 'right' });
+        pdf.text(unit, col.unit.x, top, { width: col.unit.w });
+        pdf.text(rate, col.rate.x, top, { width: col.rate.w, align: 'right' });
+        pdf.text(amt, col.amt.x, top, { width: col.amt.w, align: 'right' });
         w.y += h;
         pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.4).stroke(RULE);
       };
 
       w.ensure(44);
       head();
-      po.lines.forEach((l, i) =>
-        rowLine([
-          String(i + 1),
-          str(l.description),
-          Number(l.quantity).toLocaleString('en-IN'),
-          str(l.unit),
-          l.rate ? Number(l.rate).toLocaleString('en-IN') : '—',
-          l.amount ? inr2(l.amount) : '—',
-        ]),
-      );
-      rowLine(['', 'Total', '', '', '', inr2(po.totalAmount)], true);
+      let n = 0;
+      for (const g of groups) {
+        if (g.name) groupHeading(g.name);
+        for (const l of g.items) {
+          n += 1;
+          itemRow(
+            String(n),
+            l.label,
+            Number(l.quantity).toLocaleString('en-IN'),
+            str(l.unit),
+            l.rate ? Number(l.rate).toLocaleString('en-IN') : '—',
+            l.amount ? inr2(l.amount) : '—',
+            !!g.name,
+          );
+        }
+      }
+      // Total
+      if (w.y + 16 > BOTTOM) {
+        pdf.addPage();
+        w.header(true);
+        head();
+      }
+      pdf.font('Helvetica-Bold').fontSize(8.5).fillColor(DARK).text('Total', col.desc, w.y + 3, { width: descW });
+      pdf.font('Helvetica-Bold').fontSize(8.5).fillColor(DARK).text(inr2(po.totalAmount), col.amt.x, w.y + 3, { width: col.amt.w, align: 'right' });
+      w.y += 16;
+      pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.7).stroke('#6f7f93');
 
       if (po.notes) {
         w.y += 10;
