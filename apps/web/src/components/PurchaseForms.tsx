@@ -240,13 +240,13 @@ export function PurchaseInvoiceModal({ row, order: fixedOrder, onClose, onSaved 
 export function PurchaseOrderModal({ order: fixedOrder, onClose, onSaved }: { order?: Ref; onClose: () => void; onSaved: () => void }) {
   const [supplier, setSupplier] = useState<Ref | null>(null);
   const [order, setOrder] = useState<Ref | null>(fixedOrder ?? null);
-  const [f, setF] = useState({ number: '', poDate: businessDate(), category: 'PACKAGING' as PurchaseCategory, deliveryBy: '', notes: '' });
-  const [lines, setLines] = useState([{ key: 1, description: '', quantity: '', unit: 'Nos', rate: '' }]);
+  const [f, setF] = useState({ number: '', poDate: businessDate(), category: 'PACKAGING' as PurchaseCategory, deliveryBy: '', paymentTerms: '', referenceNo: '', referenceDate: '', otherReference: '', dispatchedThrough: '', destination: '', termsOfDelivery: '', notes: '' });
+  const [lines, setLines] = useState([{ key: 1, description: '', quantity: '', unit: 'Nos', rate: '', dueOn: '' }]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const total = lines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.rate) || 0), 0);
   const setLine = (i: number, patch: Partial<(typeof lines)[number]>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
-  const addLine = () => setLines((ls) => [...ls, { key: Date.now(), description: '', quantity: '', unit: ls[ls.length - 1]?.unit ?? 'Nos', rate: '' }]);
+  const addLine = () => setLines((ls) => [...ls, { key: Date.now(), description: '', quantity: '', unit: ls[ls.length - 1]?.unit ?? 'Nos', rate: '', dueOn: '' }]);
   const save = async () => {
     if (busy) return;
     setBusy(true);
@@ -256,9 +256,10 @@ export function PurchaseOrderModal({ order: fixedOrder, onClose, onSaved }: { or
         ...f,
         number: f.number || null,
         deliveryBy: f.deliveryBy || null,
+        referenceDate: f.referenceDate || null,
         supplierId: supplier?.id ?? '',
         proformaInvoiceId: order?.id ?? null,
-        lines: lines.filter((l) => l.description || l.quantity).map(({ key: _k, ...l }) => l),
+        lines: lines.filter((l) => l.description || l.quantity).map(({ key: _k, dueOn, ...l }) => ({ ...l, dueOn: dueOn || null })),
       });
       toast.success('Purchase order saved');
       onSaved();
@@ -308,16 +309,39 @@ export function PurchaseOrderModal({ order: fixedOrder, onClose, onSaved }: { or
         <Field label="Delivery by">
           <input data-nav="1" type="date" className="field-input" value={f.deliveryBy} onChange={(e) => setF({ ...f, deliveryBy: e.target.value })} />
         </Field>
+        <Field label="Mode / terms of payment">
+          <input data-nav="1" className="field-input" placeholder="e.g. 30 Days" value={f.paymentTerms} onChange={(e) => setF({ ...f, paymentTerms: e.target.value })} />
+        </Field>
+        <Field label="Reference no.">
+          <input data-nav="1" className="field-input" value={f.referenceNo} onChange={(e) => setF({ ...f, referenceNo: e.target.value })} />
+        </Field>
+        <Field label="Reference date">
+          <input data-nav="1" type="date" className="field-input" value={f.referenceDate} onChange={(e) => setF({ ...f, referenceDate: e.target.value })} />
+        </Field>
+        <Field label="Other references">
+          <input data-nav="1" className="field-input" value={f.otherReference} onChange={(e) => setF({ ...f, otherReference: e.target.value })} />
+        </Field>
+        <Field label="Dispatched through">
+          <input data-nav="1" className="field-input" value={f.dispatchedThrough} onChange={(e) => setF({ ...f, dispatchedThrough: e.target.value })} />
+        </Field>
+        <Field label="Destination">
+          <input data-nav="1" className="field-input" value={f.destination} onChange={(e) => setF({ ...f, destination: e.target.value })} />
+        </Field>
+        <Field label="Terms of delivery" wide>
+          <input data-nav="1" className="field-input" value={f.termsOfDelivery} onChange={(e) => setF({ ...f, termsOfDelivery: e.target.value })} />
+        </Field>
         <div className="col-span-full space-y-1.5">
-          <div className="grid grid-cols-[1fr_100px_80px_100px_32px] gap-2 text-[12px] font-medium text-slate-600">
+          <div className="grid grid-cols-[1fr_120px_90px_70px_90px_32px] gap-2 text-[12px] font-medium text-slate-600">
             <span>Item</span>
+            <span>Due on</span>
             <span>Quantity</span>
             <span>Unit</span>
             <span>Rate (₹)</span>
           </div>
           {lines.map((l, i) => (
-            <div key={l.key} className="grid grid-cols-[1fr_100px_80px_100px_32px] gap-2">
+            <div key={l.key} className="grid grid-cols-[1fr_120px_90px_70px_90px_32px] gap-2">
               <input data-nav="1" className="field-input" value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} aria-label={`Item ${i + 1}`} />
+              <input data-nav="1" type="date" className="field-input" value={l.dueOn} onChange={(e) => setLine(i, { dueOn: e.target.value })} aria-label="Due on" />
               <input data-nav="1" className="field-input" inputMode="decimal" value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} aria-label="Quantity" />
               <input data-nav="1" className="field-input" value={l.unit} onChange={(e) => setLine(i, { unit: e.target.value })} aria-label="Unit" />
               <input data-nav="1" className="field-input" inputMode="decimal" value={l.rate} onChange={(e) => setLine(i, { rate: e.target.value })} aria-label="Rate" />

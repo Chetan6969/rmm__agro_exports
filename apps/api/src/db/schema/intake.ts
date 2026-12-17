@@ -160,7 +160,15 @@ export const vendorPos = pgTable(
     /** PACKAGING | PADDY_RICE | SERVICE | OTHER */
     category: text('category').notNull().default('PACKAGING'),
     deliveryBy: date('delivery_by', { mode: 'string' }),
-    lines: jsonb('lines').$type<{ description: string; quantity: number; unit: string; rate: string; amount: string }[]>().notNull(),
+    /** Extra header fields that mirror the supplier PO our accounts team makes in Tally. */
+    paymentTerms: text('payment_terms'),
+    referenceNo: text('reference_no'),
+    referenceDate: date('reference_date', { mode: 'string' }),
+    otherReference: text('other_reference'),
+    dispatchedThrough: text('dispatched_through'),
+    destination: text('destination'),
+    termsOfDelivery: text('terms_of_delivery'),
+    lines: jsonb('lines').$type<{ description: string; quantity: number; unit: string; rate: string; amount: string; dueOn?: string | null }[]>().notNull(),
     totalAmount: numeric('total_amount', { precision: 15, scale: 2 }).notNull().default('0'),
     notes: text('notes'),
     printed: boolean('printed').notNull().default(false),

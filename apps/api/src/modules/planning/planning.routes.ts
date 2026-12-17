@@ -27,6 +27,7 @@ import {
   lotSizes,
   PURCHASE_CATEGORY_KEYS,
   round,
+  amountInWords,
   type PackagingComponent,
   type PlanLineInput,
   type PlannedLot,
@@ -278,6 +279,19 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
       .filter(Boolean),
   };
 
+  // Invoice To (buyer = us) with the registrations our accounts team shows on the Tally PO.
+  const stateCode = str(company?.gstin).slice(0, 2);
+  const buyer: Party = {
+    name: str(company?.legalName) || str(company?.name),
+    lines: [
+      ...companyLines,
+      company?.gstin ? `GSTIN: ${str(company.gstin)}` : '',
+      company?.iec ? `IEC: ${str(company.iec)}` : '',
+      company?.fssaiNo ? `FSSAI: ${str(company.fssaiNo)}` : '',
+      company?.state ? `State: ${str(company.state)}${/^\d{2}$/.test(stateCode) ? `, Code ${stateCode}` : ''}` : '',
+    ].filter(Boolean),
+  };
+
   const inr2 = (v: unknown) => (v === null || v === undefined || v === '' ? '—' : Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2 }));
 
   return new Promise<{ name: string; body: Buffer }>((resolve, reject) => {
@@ -290,43 +304,60 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
       const w = new Writer(pdf, data, 'PURCHASE ORDER');
       w.header();
 
-      // Supplier (left) and the PO reference (right), as two headed columns.
+      // Invoice-to (us) on the left, supplier (bill-from) on the right — two headed columns.
       const top = w.y + 2;
       const colW = (RIGHT - LEFT - 24) / 2;
-      const leftEnd = w.party('SUPPLIER', supplier, LEFT, colW, top);
-      const kvRows: [string, unknown][] = [
+      const rcol = LEFT + colW + 24;
+      const leftEnd = w.party('INVOICE TO (BUYER)', buyer, LEFT, colW, top);
+      const rightEnd = w.party('SUPPLIER (BILL FROM)', supplier, rcol, colW, top);
+      let partyEnd = Math.max(leftEnd, rightEnd) + 4;
+      // Consignee (ship to) — the same as the buyer unless a destination is given.
+      pdf.font('Helvetica-Oblique').fontSize(7.8).fillColor(GRAY).text(`Consignee (ship to): ${po.destination ? str(po.destination) : `${buyer.name} — same as buyer`}`, LEFT, partyEnd, { width: RIGHT - LEFT });
+      partyEnd = pdf.y + 8;
+
+      // Order details band (full width), as two kv columns holding the Tally-style references.
+      const againstOrder = order
+        ? order.orderSource !== 'Our PI' && order.buyerPoRef
+          ? [`Buyer PO ${str(order.buyerPoRef)}`, str(order.ourPiRef)].filter(Boolean).join(' / ')
+          : `${str(order.number)}${order.buyerPoRef ? ` (buyer PO ${str(order.buyerPoRef)})` : ''}`
+        : '';
+      const refNoDate = [po.referenceNo, po.referenceDate ? formatDate(po.referenceDate) : ''].filter(Boolean).join(' · ');
+      const opt = (label: string, val: unknown): [string, unknown][] => (val ? [[label, val]] : []);
+      const leftKv: [string, unknown][] = [
         ['PO no.', po.number],
         ['Date', formatDate(po.poDate)],
-        ['Delivery by', po.deliveryBy ? formatDate(po.deliveryBy) : '—'],
-        // a buyer PO is known by its PO no. and the PI it quotes; our own PI by its number
-        [
-          'Against order',
-          order
-            ? order.orderSource !== 'Our PI' && order.buyerPoRef
-              ? [`Buyer PO ${str(order.buyerPoRef)}`, str(order.ourPiRef)].filter(Boolean).join(' / ')
-              : `${str(order.number)}${order.buyerPoRef ? ` (buyer PO ${str(order.buyerPoRef)})` : ''}`
-            : '—',
-        ],
+        ...opt('Payment terms', po.paymentTerms),
+        ...opt('Reference', refNoDate),
+        ...opt('Other ref.', po.otherReference),
       ];
-      const ry = w.heading('ORDER DETAILS', LEFT + colW + 24, colW, top);
-      const rightEnd = w.kv(kvRows, LEFT + colW + 24, colW, ry, 68);
-      w.y = Math.max(leftEnd, rightEnd) + 12;
+      const rightKv: [string, unknown][] = [
+        ...opt('Against order', againstOrder),
+        ...opt('Dispatched through', po.dispatchedThrough),
+        ...opt('Destination', po.destination),
+        ...opt('Terms of delivery', po.termsOfDelivery),
+        ['Delivery by', po.deliveryBy ? formatDate(po.deliveryBy) : '—'],
+      ];
+      const dy = w.heading('ORDER DETAILS', LEFT, RIGHT - LEFT, partyEnd);
+      const lEnd = w.kv(leftKv, LEFT, colW, dy, 84);
+      const rEnd = w.kv(rightKv, rcol, colW, dy, 96);
+      w.y = Math.max(lEnd, rEnd) + 12;
 
-      // Goods table: packaging lines (#, Description, Quantity, Unit, Rate, Amount).
-      // Column geometry: #, Description, Quantity, Unit, Rate, Amount.
+      // Goods table: packaging lines (#, Description, Due on, Quantity, Unit, Rate, Amount).
       const col = {
         sno: LEFT,
-        desc: LEFT + 22,
-        qty: { x: LEFT + 289, w: 66 },
-        unit: { x: LEFT + 359, w: 38 },
-        rate: { x: LEFT + 399, w: 56 },
-        amt: { x: LEFT + 459, w: RIGHT - (LEFT + 459) },
+        desc: LEFT + 20,
+        due: { x: LEFT + 232, w: 56 },
+        qty: { x: LEFT + 292, w: 58 },
+        unit: { x: LEFT + 354, w: 34 },
+        rate: { x: LEFT + 392, w: 58 },
+        amt: { x: LEFT + 454, w: RIGHT - (LEFT + 454) },
       };
-      const descW = col.qty.x - col.desc - 6;
+      const descW = col.due.x - col.desc - 6;
       const head = () => {
         pdf.font('Helvetica-Bold').fontSize(7.8).fillColor(GRAY);
-        pdf.text('#', col.sno, w.y, { width: 18 });
+        pdf.text('#', col.sno, w.y, { width: 16 });
         pdf.text('Description', col.desc, w.y, { width: descW });
+        pdf.text('Due on', col.due.x, w.y, { width: col.due.w });
         pdf.text('Quantity', col.qty.x, w.y, { width: col.qty.w, align: 'right' });
         pdf.text('Unit', col.unit.x, w.y, { width: col.unit.w });
         pdf.text('Rate (Rs.)', col.rate.x, w.y, { width: col.rate.w, align: 'right' });
@@ -370,9 +401,9 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
         pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.3).stroke(RULE);
         w.y += 3;
       };
-      const itemRow = (no: string, label: string, qty: string, unit: string, rate: string, amt: string, indent: boolean) => {
+      const itemRow = (no: string, label: string, due: string, qty: string, unit: string, rate: string, amt: string, indent: boolean) => {
         const dx = col.desc + (indent ? 10 : 0);
-        const dw = col.qty.x - dx - 6;
+        const dw = col.due.x - dx - 6;
         const h = Math.max(pdf.font('Helvetica-Bold').fontSize(8.3).heightOfString(label, { width: dw }), 10) + 6;
         if (w.y + h > BOTTOM) {
           pdf.addPage();
@@ -380,9 +411,10 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
           head();
         }
         const top = w.y + 2;
-        pdf.font('Helvetica').fontSize(8.3).fillColor(GRAY).text(no, col.sno, top, { width: 18 });
+        pdf.font('Helvetica').fontSize(8.3).fillColor(GRAY).text(no, col.sno, top, { width: 16 });
         pdf.font('Helvetica-Bold').fontSize(8.3).fillColor(DARK).text(label, dx, top, { width: dw });
         pdf.font('Helvetica').fontSize(8.3).fillColor(DARK);
+        pdf.text(due, col.due.x, top, { width: col.due.w });
         pdf.text(qty, col.qty.x, top, { width: col.qty.w, align: 'right' });
         pdf.text(unit, col.unit.x, top, { width: col.unit.w });
         pdf.text(rate, col.rate.x, top, { width: col.rate.w, align: 'right' });
@@ -401,6 +433,7 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
           itemRow(
             String(n),
             l.label,
+            l.dueOn ? formatDate(l.dueOn) : '—',
             Number(l.quantity).toLocaleString('en-IN'),
             str(l.unit),
             l.rate ? Number(l.rate).toLocaleString('en-IN') : '—',
@@ -419,6 +452,12 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
       pdf.font('Helvetica-Bold').fontSize(8.5).fillColor(DARK).text(inr2(po.totalAmount), col.amt.x, w.y + 3, { width: col.amt.w, align: 'right' });
       w.y += 16;
       pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.7).stroke('#6f7f93');
+
+      // Amount in words (matches the Tally PO).
+      w.y += 9;
+      w.ensure(22);
+      pdf.font('Helvetica-Bold').fontSize(8.3).fillColor(DARK).text('Amount in words: ', LEFT, w.y, { continued: true, width: RIGHT - LEFT }).font('Helvetica').text(amountInWords(po.totalAmount, { code: 'INR', decimals: 2, subunitName: 'Paise' }));
+      w.y = pdf.y;
 
       if (po.notes) {
         w.y += 10;
@@ -901,8 +940,15 @@ export async function planningRoutes(app: FastifyInstance) {
         status: z.enum(['DRAFT', 'SENT', 'RECEIVED', 'CANCELLED']).optional(),
         category: z.enum(PURCHASE_CATEGORY_KEYS).optional(),
         deliveryBy: z.string().regex(dateRx).nullable().optional(),
+        paymentTerms: z.string().trim().max(120).nullable().optional(),
+        referenceNo: z.string().trim().max(120).nullable().optional(),
+        referenceDate: z.string().regex(dateRx).nullable().optional(),
+        otherReference: z.string().trim().max(120).nullable().optional(),
+        dispatchedThrough: z.string().trim().max(160).nullable().optional(),
+        destination: z.string().trim().max(160).nullable().optional(),
+        termsOfDelivery: z.string().trim().max(200).nullable().optional(),
         notes: z.string().max(2000).nullable().optional(),
-        lines: z.array(z.object({ description: z.string().trim().min(1).max(300), quantity: z.number().int().min(0), unit: z.string().trim().max(12), rate: z.string().refine((v) => v === '' || isDecimal(v)) })).min(1).max(60).optional(),
+        lines: z.array(z.object({ description: z.string().trim().min(1).max(300), quantity: z.number().int().min(0), unit: z.string().trim().max(12), rate: z.string().refine((v) => v === '' || isDecimal(v)), dueOn: z.string().regex(dateRx).nullable().optional() })).min(1).max(60).optional(),
       })
       .parse(req.body);
     return inTenantTx(ctx, async (tx) => {
@@ -911,7 +957,7 @@ export async function planningRoutes(app: FastifyInstance) {
       const lines = body.lines?.map((l) => ({ ...l, amount: l.rate ? round(mul(String(l.quantity), l.rate, 2), 2) : '0' }));
       const [after] = await tx
         .update(vendorPos)
-        .set({ category: body.category ?? before.category, status: body.status ?? before.status, deliveryBy: body.deliveryBy === undefined ? before.deliveryBy : body.deliveryBy, notes: body.notes === undefined ? before.notes : body.notes, ...(lines ? { lines, totalAmount: add(lines.map((l) => l.amount), 2) } : {}), version: sql`${vendorPos.version} + 1`, updatedAt: new Date(), updatedBy: ctx.userId })
+        .set({ category: body.category ?? before.category, status: body.status ?? before.status, deliveryBy: body.deliveryBy === undefined ? before.deliveryBy : body.deliveryBy, paymentTerms: body.paymentTerms === undefined ? before.paymentTerms : body.paymentTerms, referenceNo: body.referenceNo === undefined ? before.referenceNo : body.referenceNo, referenceDate: body.referenceDate === undefined ? before.referenceDate : body.referenceDate, otherReference: body.otherReference === undefined ? before.otherReference : body.otherReference, dispatchedThrough: body.dispatchedThrough === undefined ? before.dispatchedThrough : body.dispatchedThrough, destination: body.destination === undefined ? before.destination : body.destination, termsOfDelivery: body.termsOfDelivery === undefined ? before.termsOfDelivery : body.termsOfDelivery, notes: body.notes === undefined ? before.notes : body.notes, ...(lines ? { lines, totalAmount: add(lines.map((l) => l.amount), 2) } : {}), version: sql`${vendorPos.version} + 1`, updatedAt: new Date(), updatedBy: ctx.userId })
         .where(eq(vendorPos.id, before.id))
         .returning();
       // a cancelled PO frees its packaging lines to be ordered again
