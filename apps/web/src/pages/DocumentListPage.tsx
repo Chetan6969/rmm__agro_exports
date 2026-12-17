@@ -72,6 +72,9 @@ function DocumentList({ def }: { def: DocDef }) {
       { key: 'status', label: 'Status', render: (r) => <Badge tone={STATUS_TONE[String(r.status)] ?? 'slate'}>{statusLabel(String(r.status))}</Badge> },
       { key: 'buyer', label: 'Buyer', className: 'max-w-56 truncate', render: (r) => String(r.buyerIdLabel ?? '') },
     ];
+    if (def.header.some((f) => f.name === 'buyerPoRef')) {
+      cols.push({ key: 'buyerPoRef', label: 'Buyer PO', className: 'font-mono text-[12px]', render: (r) => (r.buyerPoRef ? String(r.buyerPoRef) : <span className="text-slate-300">—</span>) });
+    }
     if (def.parent) {
       const f = def.header.find((x) => x.name === def.parent!.field)!;
       cols.push({ key: 'parent', label: f.label.replace(/^Generated against /i, 'Against '), className: 'font-mono text-[12px]', render: (r) => String(r[`${f.name}Label`] ?? '') });
