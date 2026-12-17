@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { db } from '../db/client.js';
 import { sessions, users } from '../db/schema/index.js';
-import { companiesForUser, permissionsFor } from '../core/access.js';
+import { companiesForUser, isUserDirector, permissionsFor } from '../core/access.js';
 import { audit } from '../core/audit.js';
 import { requireCtx, type RequestContext } from '../core/context.js';
 import { badRequest, forbidden, unauthorized } from '../core/errors.js';
@@ -27,6 +27,7 @@ export async function sessionInfo(ctx: RequestContext): Promise<SessionInfo> {
     companies: list,
     permissions: ctx.isSuperAdmin ? ALL_PERMISSIONS : [...ctx.permissions],
     mustChangePassword: u.mustChangePassword,
+    isDirector: await isUserDirector(db(), ctx.userId),
   };
 }
 
@@ -74,6 +75,7 @@ export async function authRoutes(app: FastifyInstance) {
         sessionId: s.id,
         username: u.username,
         isSuperAdmin: u.isSuperAdmin,
+        isDirector: await isUserDirector(db(), u.id),
         companyId: active?.id ?? null,
         permissions: await permissionsFor(db(), u.id, active?.id ?? null),
         ip: req.ip,

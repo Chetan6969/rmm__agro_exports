@@ -2,13 +2,15 @@ import { type Action, MODULE_MAP } from '@rmm/shared';
 import { sql } from 'drizzle-orm';
 import type { FastifyRequest } from 'fastify';
 import { db, type Tx } from '../db/client.js';
-import { forbidden, HINTS, unauthorized } from './errors.js';
+import { forbidden, HINTS, notFound, unauthorized } from './errors.js';
 
 export interface RequestContext {
   userId: string;
   sessionId: string;
   username: string;
   isSuperAdmin: boolean;
+  /** On the directors allowlist? The ONLY gate for the hidden Directors board (super-admin does NOT grant it). */
+  isDirector: boolean;
   companyId: string | null;
   permissions: Set<string>;
   ip: string;
@@ -42,6 +44,15 @@ export function requirePerm(ctx: RequestContext, module: string, action: Action)
       `Ask an administrator to tick "${action}" for ${label} in your role (Administration → Roles & permissions). It applies on your next click.`,
     );
   }
+}
+
+/**
+ * Gate for the hidden Directors board. A non-director gets a plain 404 — the same as any unknown
+ * route — so the board's very existence stays hidden (no 403 that would hint "something is here").
+ * Super-admin / admin status is intentionally ignored: only the directors allowlist grants access.
+ */
+export function requireDirector(ctx: RequestContext) {
+  if (!ctx.isDirector) throw notFound('No such API route', 'Reload the page; if the app was just updated, a hard refresh (Ctrl+F5) loads the new version.');
 }
 
 /**

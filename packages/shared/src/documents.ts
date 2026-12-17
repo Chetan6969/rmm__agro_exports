@@ -103,6 +103,7 @@ const lcDetails: FieldDef[] = [
   { name: 'lcAmount', label: 'LC amount', type: 'decimal', precision: 15, scale: 2 },
   { name: 'lcTolerancePct', label: 'LC tolerance ± %', type: 'decimal', precision: 5, scale: 2, help: 'Field 39A, e.g. 02/02 = ±2%' },
   { name: 'lcExpiryDate', label: 'LC expiry date', type: 'date' },
+  { name: 'lcTenorDays', label: 'Payment tenor (days from BL)', type: 'integer', help: 'Usance days, e.g. 0 = at sight, 60 = 60 days from the BL date. Used to work out when each invoice of this order is due to be paid.' },
   { name: 'lcLatestShipmentDate', label: 'Latest shipment date', type: 'date' },
   { name: 'lcPartialShipments', label: 'Partial shipments', type: 'text', maxLength: 32 },
   { name: 'lcTranshipment', label: 'Transhipment', type: 'text', maxLength: 32 },
@@ -395,6 +396,7 @@ export const DOC_LIST: DocDef[] = [
       { name: 'includeLc', label: 'Include LC details', type: 'boolean', default: true, controls: ['lcNumber', 'lcDate'] },
       { name: 'lcNumber', label: 'LC no.', type: 'text', upper: true, maxLength: 64, search: true },
       { name: 'lcDate', label: 'LC date', type: 'date' },
+      { name: 'paymentDueDate', label: 'Payment due date (override)', type: 'date', help: 'Leave blank to work it out automatically from the BL date + the order’s payment tenor. Fill in to override for this invoice.' },
       ...commercial,
       {
         name: 'includeLut',

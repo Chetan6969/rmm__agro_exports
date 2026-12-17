@@ -102,7 +102,7 @@ export function CommandPalette({ open, mode, onClose }: { open: boolean; mode: P
     onClose();
     navigate(path);
   };
-  const items = NAV.filter((n) => !n.perm || can(n.perm[0], n.perm[1]));
+  const items = NAV.filter((n) => (n.director ? session.isDirector : !n.perm || can(n.perm[0], n.perm[1])));
   const groups = [...new Set(items.map((i) => i.group))];
   const creatable = [
     ...DOC_LIST.filter((d) => can(d.module, 'create')).map((d) => ({ key: d.key, label: d.label, path: `/d/${d.key}/new` })),

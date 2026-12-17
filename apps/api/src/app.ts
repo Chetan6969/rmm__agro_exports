@@ -15,6 +15,7 @@ import { auditRoutes } from './modules/audit.routes.js';
 import { authRoutes } from './modules/auth.routes.js';
 import { documentRoutes } from './modules/documents/documents.routes.js';
 import { certificateSetRoutes } from './modules/documents/certificate-sets.js';
+import { directorsRoutes } from './modules/directors/index.js';
 import { exchangeRateRoutes } from './modules/exchange-rates.js';
 import { filesRoutes } from './modules/files.routes.js';
 import { freightRoutes } from './modules/freight/freight.routes.js';
@@ -102,6 +103,7 @@ export async function buildApp(opts: FastifyServerOptions = {}) {
       await api.register(orderFileRoutes);
       await api.register(recycleBinRoutes);
       await api.register(misRoutes);
+      await api.register(directorsRoutes);
       await api.register(reportsRoutes);
       await api.register(suggestRoutes);
 

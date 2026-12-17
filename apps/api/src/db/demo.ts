@@ -223,7 +223,7 @@ export async function loadDemo() {
   const existing = await inCompanyTx(null, (tx) => tx.select({ id: companies.id }).from(companies).where(eq(companies.code, DEMO_CODE)));
   if (existing.length) throw new Error('Demo data is already loaded (company DEMO exists). Run "pnpm demo:reset" first to load it again.');
 
-  const ctx: RequestContext = { userId: admin.id, sessionId: 'demo', username: admin.username, isSuperAdmin: true, companyId: null, permissions: new Set(), ip: '127.0.0.1' };
+  const ctx: RequestContext = { userId: admin.id, sessionId: 'demo', username: admin.username, isSuperAdmin: true, isDirector: false, companyId: null, permissions: new Set(), ip: '127.0.0.1' };
 
   // the demo uses the baseline global masters created by "pnpm db:seed"
   const needed = [...new Set(['INR', ...BUYERS.map((b) => b[5])])];

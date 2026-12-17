@@ -14,6 +14,8 @@ export interface SessionInfo {
   permissions: string[];
   /** Set when an admin created/reset the password: UI forces a change. */
   mustChangePassword: boolean;
+  /** On the directors allowlist — unlocks the hidden Directors board. Super admins are NOT directors by default. */
+  isDirector: boolean;
 }
 
 export interface ListResult<T = Record<string, unknown>> {

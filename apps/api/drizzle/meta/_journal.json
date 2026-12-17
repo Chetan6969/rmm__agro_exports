@@ -281,6 +281,20 @@
       "when": 1797333147720,
       "tag": "0039_lc_drawee_issuing_address",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797419547720,
+      "tag": "0040_directors",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797505947720,
+      "tag": "0041_payment_due",
+      "breakpoints": true
     }
   ]
 }

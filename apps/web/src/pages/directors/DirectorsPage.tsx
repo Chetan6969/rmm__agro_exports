@@ -1,0 +1,209 @@
+/**
+ * Hidden "Directors" board — payments & order pipeline, for people on the directors allowlist only.
+ * Access is enforced by the API (every /directors route returns 404 to non-directors) and again here
+ * (the page refuses to render unless session.isDirector). Super admins / admins are NOT directors by
+ * default, so they never see this screen or its data.
+ */
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, Banknote, CalendarClock, PackageX, Wallet } from 'lucide-react';
+import { useState } from 'react';
+import { api } from '../../lib/api';
+import { useSession } from '../../lib/session';
+import { Kpi, money, num, Panel } from '../../components/mis';
+import { SimpleTable } from '../../components/MisPage';
+import { Button, ErrorBox, PageHeader, Spinner } from '../../components/ui';
+
+type Bucket = { bucket: string; count: number; pending_rpt?: string; qty_mt?: string; containers?: number };
+interface Dashboard {
+  currency: 'USD' | 'INR';
+  receivables: {
+    buckets: Bucket[];
+    invoiced_rpt: string;
+    received_rpt: string;
+    dueList: Record<string, unknown>[];
+  };
+  pipeline: Bucket[];
+  unactioned: { total: { count: number; value_rpt: string; qty_mt: string }; orders: Record<string, unknown>[] };
+}
+interface Member { userId: string; username: string; fullName: string; addedAt: string }
+
+const RECV_BUCKETS: { key: string; label: string; tone?: string }[] = [
+  { key: 'overdue', label: 'Overdue', tone: 'text-rose-600' },
+  { key: 'd7', label: 'Due ≤ 7 days', tone: 'text-amber-600' },
+  { key: 'd14', label: 'Due ≤ 14 days' },
+  { key: 'd30', label: 'Due ≤ 30 days' },
+  { key: 'd90', label: 'Due ≤ 90 days' },
+  { key: 'later', label: 'Later (> 90 days)' },
+  { key: 'undated', label: 'No due date set' },
+];
+const PIPE_BUCKETS: { key: string; label: string }[] = [
+  { key: 'overdue', label: 'Overdue (not shipped)' },
+  { key: 'm1', label: 'Next 30 days' },
+  { key: 'm2', label: '31–60 days' },
+  { key: 'm3', label: '61–90 days' },
+  { key: 'later', label: 'Later (> 90 days)' },
+  { key: 'undated', label: 'No target date' },
+];
+
+export function DirectorsPage() {
+  const { session } = useSession();
+  const [ccy, setCcy] = useState<'USD' | 'INR'>('USD');
+  const isDirector = !!session?.isDirector;
+  const q = useQuery({
+    queryKey: ['directors', 'dashboard', ccy, session?.activeCompany?.id],
+    queryFn: () => api.get<Dashboard>(`/directors/dashboard?ccy=${ccy}`),
+    enabled: isDirector && !!session?.activeCompany,
+  });
+
+  // Hard client-side guard (the API enforces it too): non-directors never see this board.
+  if (!session?.user || !isDirector) {
+    return (
+      <div className="flex flex-1 items-center justify-center bg-slate-50 p-6 text-slate-400">
+        <div className="text-center">
+          <div className="text-sm font-medium text-slate-500">Page not found</div>
+          <div className="mt-1 text-[12px]">Reload the page. If it was just updated, a hard refresh (Ctrl+F5) loads the new version.</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session.activeCompany) {
+    return <div className="p-6"><ErrorBox error={new Error('Select a company first (Alt+C).')} /></div>;
+  }
+
+  const d = q.data;
+  const bucketOf = (list: Bucket[], key: string) => list.find((b) => b.bucket === key);
+  const recvTotal = (key: string) => num(bucketOf(d?.receivables.buckets ?? [], key)?.pending_rpt);
+  const invoiced = num(d?.receivables.invoiced_rpt);
+  const received = num(d?.receivables.received_rpt);
+  const outstanding = invoiced - received;
+  const dueSoon = recvTotal('d7') + recvTotal('d14') + recvTotal('d30');
+
+  return (
+    <div className="flex flex-1 flex-col overflow-hidden bg-slate-50">
+      <PageHeader
+        title="Directors board"
+        subtitle={`${session.activeCompany.name} · confidential — directors only`}
+        actions={
+          <div className="flex overflow-hidden rounded-lg border border-slate-200 text-[12px]">
+            {(['USD', 'INR'] as const).map((c) => (
+              <button key={c} onClick={() => setCcy(c)} className={`px-3 py-1.5 font-medium ${ccy === c ? 'bg-slate-800 text-white' : 'bg-white text-slate-500 hover:bg-slate-50'}`}>{c}</button>
+            ))}
+          </div>
+        }
+      />
+      <div className="flex-1 overflow-y-auto">
+        {q.isLoading || !d ? (
+          q.error ? <div className="p-6"><ErrorBox error={q.error} /></div> : <Spinner label="Loading…" />
+        ) : (
+          <div className="space-y-4 p-4 sm:p-5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Kpi label="Received so far" value={money(received, ccy)} tone="emerald" icon={<Banknote className="size-5" />} sub="Payments recorded against invoices" />
+              <Kpi label="Outstanding" value={money(outstanding, ccy)} tone="sky" icon={<Wallet className="size-5" />} sub={`Invoiced ${money(invoiced, ccy)}`} />
+              <Kpi label="Overdue" value={money(recvTotal('overdue'), ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} />
+              <Kpi label="Due in 30 days" value={money(dueSoon, ccy)} tone="amber" icon={<CalendarClock className="size-5" />} sub="Coming up for payment" />
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Panel title="Receivables by due date" subtitle={`Pending amount still to be collected (${ccy})`}>
+                <SimpleTable
+                  columns={[
+                    { key: 'label', label: 'When' },
+                    { key: 'count', label: 'Invoices', num: true },
+                    { key: 'amount', label: `Pending (${ccy})`, num: true, render: (r) => money(num(r.amount), ccy) },
+                  ]}
+                  rows={RECV_BUCKETS.map((b) => { const x = bucketOf(d.receivables.buckets, b.key); return { label: b.label, count: x?.count ?? 0, amount: x?.pending_rpt ?? '0' }; })}
+                />
+              </Panel>
+
+              <Panel title="Order pipeline" subtitle="Lots planned but not yet shipped, by target ship date">
+                <SimpleTable
+                  columns={[
+                    { key: 'label', label: 'Ship window' },
+                    { key: 'count', label: 'Lots', num: true },
+                    { key: 'qty', label: 'MT', num: true, render: (r) => num(r.qty).toLocaleString('en-IN', { maximumFractionDigits: 2 }) },
+                    { key: 'containers', label: 'Cntrs', num: true },
+                  ]}
+                  rows={PIPE_BUCKETS.map((b) => { const x = bucketOf(d.pipeline, b.key); return { label: b.label, count: x?.count ?? 0, qty: x?.qty_mt ?? '0', containers: x?.containers ?? 0 }; })}
+                />
+              </Panel>
+            </div>
+
+            <Panel title="Payments due & overdue" subtitle="Every open invoice due within 90 days (and all overdue), soonest first">
+              <SimpleTable
+                empty="Nothing due in this window"
+                columns={[
+                  { key: 'number', label: 'Invoice' },
+                  { key: 'buyer', label: 'Buyer' },
+                  { key: 'lc_number', label: 'LC no.' },
+                  { key: 'due_date', label: 'Due', render: (r) => (r.due_date ? String(r.due_date) : '—') },
+                  { key: 'days', label: 'In / overdue', render: (r) => { const n = r.days == null ? null : Number(r.days); return n == null ? '—' : n < 0 ? <span className="font-medium text-rose-600">{Math.abs(n)}d overdue</span> : `${n}d`; } },
+                  { key: 'pending', label: 'Pending', num: true, render: (r) => money(num(r.pending), String(r.currency ?? '')) },
+                ]}
+                rows={d.receivables.dueList}
+              />
+            </Panel>
+
+            <Panel title="Orders received — not yet actioned" subtitle={`Confirmed orders with no invoice made and no packaging ordered · ${d.unactioned.total.count} orders · ${money(num(d.unactioned.total.value_rpt), ccy)} · ${num(d.unactioned.total.qty_mt).toLocaleString('en-IN', { maximumFractionDigits: 2 })} MT`}>
+              <SimpleTable
+                empty="Every confirmed order has an invoice or packaging ordered"
+                columns={[
+                  { key: 'number', label: 'Order' },
+                  { key: 'date', label: 'Date' },
+                  { key: 'buyer', label: 'Buyer' },
+                  { key: 'qty_mt', label: 'MT', num: true, render: (r) => num(r.qty_mt).toLocaleString('en-IN', { maximumFractionDigits: 2 }) },
+                  { key: 'value', label: 'Value', num: true, render: (r) => money(num(r.value), String(r.currency ?? '')) },
+                ]}
+                rows={d.unactioned.orders}
+              />
+            </Panel>
+
+            <ManageDirectors meUserId={session.user.id} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ManageDirectors({ meUserId }: { meUserId: string }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [username, setUsername] = useState('');
+  const q = useQuery({ queryKey: ['directors', 'members'], queryFn: () => api.get<{ members: Member[] }>('/directors/members'), enabled: open });
+  const invalidate = () => qc.invalidateQueries({ queryKey: ['directors', 'members'] });
+  const add = useMutation({ mutationFn: (u: string) => api.post('/directors/members', { username: u }), onSuccess: () => { setUsername(''); invalidate(); } });
+  const remove = useMutation({ mutationFn: (userId: string) => api.del(`/directors/members/${userId}`), onSuccess: invalidate });
+
+  return (
+    <Panel
+      title="Who can see this board"
+      subtitle="Only the people listed here. There is no other screen to manage this — not even for admins."
+      right={<Button variant="ghost" onClick={() => setOpen((o) => !o)}>{open ? 'Hide' : 'Manage'}</Button>}
+    >
+      {!open ? (
+        <p className="text-[12px] text-slate-400">Click “Manage” to add or remove directors.</p>
+      ) : q.isLoading ? (
+        <Spinner label="Loading…" />
+      ) : (
+        <div className="space-y-3">
+          <SimpleTable
+            columns={[
+              { key: 'fullName', label: 'Name' },
+              { key: 'username', label: 'Username' },
+              { key: 'addedAt', label: 'Added', render: (r) => new Date(String(r.addedAt)).toLocaleDateString('en-GB') },
+              { key: 'x', label: '', num: true, render: (r) => (String(r.userId) === meUserId ? <span className="text-[11px] text-slate-400">you</span> : <button onClick={() => remove.mutate(String(r.userId))} className="text-[12px] font-medium text-rose-600 hover:underline">Remove</button>) },
+            ]}
+            rows={(q.data?.members ?? []) as unknown as Record<string, unknown>[]}
+          />
+          <form onSubmit={(e) => { e.preventDefault(); if (username.trim()) add.mutate(username.trim()); }} className="flex items-center gap-2">
+            <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username of an existing user" className="field-input max-w-xs" />
+            <Button type="submit" disabled={add.isPending || !username.trim()}>Add director</Button>
+          </form>
+          {add.error ? <ErrorBox error={add.error} /> : null}
+          {remove.error ? <ErrorBox error={remove.error} /> : null}
+        </div>
+      )}
+    </Panel>
+  );
+}

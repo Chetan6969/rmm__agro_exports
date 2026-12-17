@@ -107,7 +107,7 @@ export function Sidebar({
 }) {
   const { session, can } = useSession();
   const { pathname } = useLocation();
-  const items = NAV.filter((n) => !n.perm || can(n.perm[0], n.perm[1]));
+  const items = NAV.filter((n) => (n.director ? session?.isDirector : !n.perm || can(n.perm[0], n.perm[1])));
   const groups = [...new Set(items.map((i) => i.group))].filter((g) => g !== 'General');
   const activeGroup = items.find((i) => isActive(i, pathname))?.group;
 

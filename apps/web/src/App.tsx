@@ -32,6 +32,7 @@ import { HomePage } from './pages/HomePage';
 import { ChangePasswordPage, LoginPage } from './pages/LoginPage';
 import { MasterFormPage } from './pages/MasterFormPage';
 import { MasterListPage } from './pages/MasterListPage';
+import { DirectorsPage } from './pages/directors/DirectorsPage';
 import { BuyersPage } from './pages/mis/BuyersPage';
 import { DocumentationPage } from './pages/mis/DocumentationPage';
 import { FinancialPage } from './pages/mis/FinancialPage';
@@ -63,6 +64,7 @@ const router = createBrowserRouter([
       { path: '/mis/products', element: <ProductsPage /> },
       { path: '/mis/documentation', element: <DocumentationPage /> },
       { path: '/mis/reports', element: <ReportsPage /> },
+      { path: '/directors', element: <DirectorsPage /> },
       { path: '/reports', element: <ReportExportPage /> },
       { path: '/shipments', element: <ShipmentsPage /> },
       // Planning: Buyer POs · Orders (→ lots → lot) · Invoice documents · Shipment tracker

@@ -48,6 +48,9 @@ export interface NavItem {
   path: string;
   group: string;
   perm?: [string, Action];
+  /** Hidden "Directors" board: shown ONLY to users on the directors allowlist (session.isDirector),
+   *  regardless of permissions or super-admin status. */
+  director?: boolean;
   keywords?: string;
   icon?: LucideIcon;
 }
@@ -57,6 +60,8 @@ const entities = ENTITY_LIST as readonly EntityDef[];
 /** The freight quotation section and the masters that live in it (not under Masters). */
 export const FREIGHT = 'Freight quotations';
 export const FLOW = 'Planning';
+/** Hidden board for directors only (payments & pipeline) — never shown to other users. */
+export const DIRECTORS = 'Directors';
 export const PURCHASE = 'Purchases';
 const FREIGHT_MASTERS = ['freightContacts', 'mailTemplates'];
 // Old certificate system (certificate documents + templates + self sealing), replaced by Certificate sets: kept in the data, removed from the menu.
@@ -77,6 +82,8 @@ export const NAV: NavItem[] = [
   { id: 'mis-products', label: 'Product analytics', path: '/mis/products', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'variety grade processing crop year product volume', icon: Boxes },
   { id: 'mis-docs', label: 'Documentation', path: '/mis/documentation', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'compliance certificate checklist documents obl', icon: FileCheck2 },
   { id: 'mis-reports', label: 'Custom reports', path: '/mis/reports', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'report export csv dataset builder', icon: FileBarChart2 },
+  // Hidden Directors board — only users on the directors allowlist (session.isDirector) ever see this.
+  { id: 'directors', label: 'Directors board', path: '/directors', group: DIRECTORS, director: true, keywords: 'directors confidential private payments receivable due overdue upcoming pipeline collection money mis board', icon: Landmark },
   // Report exports: its own section — filtered datasets across every company, downloaded as Excel / PDF.
   { id: 'report-exports', label: 'Report exports', path: '/reports', group: 'Reports', perm: ['reports.export', 'view'], keywords: 'export excel pdf report invoices all companies company download spreadsheet print professional', icon: FileDown },
   // Planning (sections follow the order of this list: MIS, Planning, Sales, ...): orders, documents in, shipments tracked
@@ -132,6 +139,7 @@ export const NAV: NavItem[] = [
 export const GROUP_ICONS: Record<string, LucideIcon> = {
   General: House,
   MIS: LayoutDashboard,
+  [DIRECTORS]: Landmark,
   Reports: FileDown,
   Sales: Receipt,
   [FLOW]: Workflow,

@@ -267,6 +267,7 @@ describe('document numbering', () => {
     sessionId: '',
     username: 'alice',
     isSuperAdmin: false,
+    isDirector: false,
     companyId,
     permissions: new Set(),
     ip: '127.0.0.1',

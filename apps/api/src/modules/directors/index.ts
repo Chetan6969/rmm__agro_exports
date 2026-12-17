@@ -1,0 +1,200 @@
+/**
+ * Hidden "Directors" board — payments & order-pipeline MIS, visible ONLY to people on the
+ * directors allowlist (schema/directors.ts). Every route is gated by `requireDirector`, which
+ * ignores super-admin / admin status and returns a plain 404 to everyone else, so the board's
+ * existence stays hidden.
+ *
+ * Dashboard figures are company-scoped (RLS inside inTenantTx) and reported in USD or INR.
+ * Managing the allowlist is done here too (a director can add/remove directors) — there is no
+ * screen for it anywhere else, so no admin can see or change who is a director.
+ */
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { db } from '../../db/client.js';
+import { directors, users } from '../../db/schema/index.js';
+import { inTenantTx, requireCompany, requireCtx, requireDirector } from '../../core/context.js';
+import { badRequest } from '../../core/errors.js';
+import { ensureUsdHistory } from '../exchange-rates.js';
+import { fx, type MisCurrency } from '../mis/filter.js';
+
+const ccyOf = (q: Record<string, unknown>): MisCurrency => (String(q?.ccy ?? '').toUpperCase() === 'INR' ? 'INR' : 'USD');
+
+/** Director-facing payments + pipeline board for the active company. */
+async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
+  if (ccy === 'USD') {
+    const [first] = (await inTenantTx(ctx, (tx) =>
+      tx.execute(sql`select to_char(min(d), 'YYYY-MM-DD') as d from (
+        select min(document_date) as d from commercial_invoices where deleted_at is null
+        union all select min(document_date) from proforma_invoices where deleted_at is null) x`),
+    )) as unknown as { d: string | null }[];
+    if (first?.d) await ensureUsdHistory(first.d);
+  }
+  const ciFx = fx('ci', ccy);
+  const piFx = fx('pi', ccy);
+
+  return inTenantTx(ctx, async (tx) => {
+    const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
+    const one = async (q: ReturnType<typeof sql>) => (await rows(q))[0] ?? {};
+
+    // Per-invoice pending + due date. Due = manual override, else BL date + the order's payment tenor.
+    const recvCte = sql`
+      with recv as (
+        select ci.id,
+               (ci.invoice_total - coalesce(pp.paid, 0)) as pending_native,
+               ((ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx}) as pending_rpt,
+               coalesce(
+                 ci.payment_due_date,
+                 case when ci.bl_date is not null
+                      then (ci.bl_date + make_interval(days => coalesce(pi.lc_tenor_days, 0)))::date end
+               ) as due_date
+          from commercial_invoices ci
+          left join proforma_invoices pi on pi.id = ci.proforma_invoice_id
+          left join (select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1) pp
+                 on pp.commercial_invoice_id = ci.id
+         where ci.deleted_at is null and ci.status <> 'CANCELLED'
+      )`;
+
+    // Receivables split into time buckets by due date.
+    const buckets = await rows(sql`${recvCte}
+      select case
+               when due_date is null then 'undated'
+               when due_date < current_date then 'overdue'
+               when due_date <= current_date + 7 then 'd7'
+               when due_date <= current_date + 14 then 'd14'
+               when due_date <= current_date + 30 then 'd30'
+               when due_date <= current_date + 90 then 'd90'
+               else 'later'
+             end as bucket,
+             count(*)::int as count,
+             coalesce(sum(pending_rpt), 0)::text as pending_rpt
+        from recv where pending_native > 0.005
+       group by 1`);
+
+    // Overall receivables total invoiced + money already received, in the reporting currency.
+    const money = await one(sql`
+      select coalesce(sum(ci.invoice_total * ${ciFx}), 0)::text as invoiced_rpt
+        from commercial_invoices ci where ci.deleted_at is null and ci.status <> 'CANCELLED'`);
+    const received = await one(sql`
+      select coalesce(sum(p.amount * ${ciFx}), 0)::text as received_rpt
+        from payments p join commercial_invoices ci on ci.id = p.commercial_invoice_id
+       where p.deleted_at is null and ci.deleted_at is null and ci.status <> 'CANCELLED'`);
+
+    // The actual overdue / soon-due invoices (list), for action.
+    const dueList = await rows(sql`${recvCte}
+      select ci.document_number as number,
+             to_char(r.due_date, 'YYYY-MM-DD') as due_date,
+             (r.due_date - current_date)::int as days,
+             coalesce(cust.name, ci.buyer_id_text, '-') as buyer,
+             coalesce(cur.code, '') as currency,
+             r.pending_native::text as pending,
+             r.pending_rpt::text as pending_rpt,
+             ci.lc_number
+        from recv r
+        join commercial_invoices ci on ci.id = r.id
+        left join customers cust on cust.id = ci.buyer_id
+        left join currencies cur on cur.id = ci.currency_id
+       where r.pending_native > 0.005 and (r.due_date is null or r.due_date <= current_date + 90)
+       order by r.due_date asc nulls last
+       limit 200`);
+
+    // Order pipeline: shipments (lots) not yet shipped, by target ship month.
+    const pipeline = await rows(sql`
+      select case
+               when target_ship_date is null then 'undated'
+               when target_ship_date < current_date then 'overdue'
+               when target_ship_date <= current_date + 30 then 'm1'
+               when target_ship_date <= current_date + 60 then 'm2'
+               when target_ship_date <= current_date + 90 then 'm3'
+               else 'later'
+             end as bucket,
+             count(*)::int as count,
+             coalesce(sum(quantity_mt), 0)::text as qty_mt,
+             coalesce(sum(container_count), 0)::int as containers
+        from shipments
+       where status in ('PLANNED', 'IN_PROGRESS')
+       group by 1`);
+
+    // Orders received but not yet actioned: no commercial invoice made AND packaging not ordered.
+    const packagingOrdered = sql`(
+      exists (select 1 from packaging_items pk where pk.proforma_invoice_id = pi.id and pk.status = 'ORDERED')
+      or exists (select 1 from vendor_pos vp where vp.proforma_invoice_id = pi.id and vp.category = 'PACKAGING'
+                   and vp.status <> 'CANCELLED' and vp.deleted_at is null))`;
+    const hasInvoice = sql`exists (select 1 from commercial_invoices ci where ci.proforma_invoice_id = pi.id
+                   and ci.deleted_at is null and ci.status <> 'CANCELLED')`;
+    const unactioned = await rows(sql`
+      select pi.document_number as number,
+             to_char(pi.document_date, 'YYYY-MM-DD') as date,
+             coalesce(cust.name, pi.buyer_id_text, '-') as buyer,
+             coalesce(cur.code, '') as currency,
+             pi.grand_total::text as value,
+             (pi.grand_total * ${piFx})::text as value_rpt,
+             pi.total_quantity_mt::text as qty_mt
+        from proforma_invoices pi
+        left join customers cust on cust.id = pi.buyer_id
+        left join currencies cur on cur.id = pi.currency_id
+       where pi.deleted_at is null and pi.status = 'CONFIRMED'
+         and not ${hasInvoice} and not ${packagingOrdered}
+       order by pi.document_date desc, pi.document_number desc
+       limit 100`);
+    const unactionedTotal = await one(sql`
+      select count(*)::int as count, coalesce(sum(pi.grand_total * ${piFx}), 0)::text as value_rpt,
+             coalesce(sum(pi.total_quantity_mt), 0)::text as qty_mt
+        from proforma_invoices pi
+       where pi.deleted_at is null and pi.status = 'CONFIRMED'
+         and not ${hasInvoice} and not ${packagingOrdered}`);
+
+    return {
+      currency: ccy,
+      receivables: { buckets, invoiced_rpt: money.invoiced_rpt, received_rpt: received.received_rpt, dueList },
+      pipeline,
+      unactioned: { total: unactionedTotal, orders: unactioned },
+    };
+  });
+}
+
+async function listMembers() {
+  return db()
+    .select({ userId: directors.userId, username: users.username, fullName: users.fullName, addedAt: directors.createdAt })
+    .from(directors)
+    .innerJoin(users, eq(users.id, directors.userId))
+    .orderBy(users.fullName);
+}
+
+export async function directorsRoutes(app: FastifyInstance) {
+  app.get('/directors/dashboard', async (req) => {
+    const ctx = requireCtx(req);
+    requireDirector(ctx);
+    requireCompany(ctx);
+    return dashboard(ctx, ccyOf(req.query as Record<string, unknown>));
+  });
+
+  app.get('/directors/members', async (req) => {
+    requireDirector(requireCtx(req));
+    return { members: await listMembers() };
+  });
+
+  app.post('/directors/members', async (req) => {
+    const ctx = requireCtx(req);
+    requireDirector(ctx);
+    const { username } = z.object({ username: z.string().trim().min(1) }).parse(req.body);
+    const [u] = await db()
+      .select({ id: users.id })
+      .from(users)
+      .where(and(sql`lower(${users.username}) = lower(${username})`, eq(users.isActive, true), isNull(users.deletedAt)))
+      .limit(1);
+    if (!u) throw badRequest('No active user with that username', { hint: 'Check the spelling. The person must already be a user of the ERP.', fields: { username: 'Not found' } });
+    await db().insert(directors).values({ userId: u.id, createdBy: ctx.userId }).onConflictDoNothing();
+    return { members: await listMembers() };
+  });
+
+  app.delete('/directors/members/:userId', async (req) => {
+    const ctx = requireCtx(req);
+    requireDirector(ctx);
+    const { userId } = z.object({ userId: z.uuid() }).parse(req.params);
+    const all = await listMembers();
+    if (all.length <= 1) throw badRequest('Cannot remove the last director', 'There must always be at least one director, otherwise no one could open this board again. Add another director first.');
+    await db().delete(directors).where(eq(directors.userId, userId));
+    return { members: await listMembers() };
+  });
+}

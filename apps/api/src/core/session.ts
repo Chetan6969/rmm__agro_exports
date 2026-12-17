@@ -4,7 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
 import { db } from '../db/client.js';
 import { companies, sessions, users } from '../db/schema/index.js';
-import { isMember, permissionsFor } from './access.js';
+import { isMember, isUserDirector, permissionsFor } from './access.js';
 
 export const COOKIE = 'rmm_sid';
 
@@ -85,6 +85,7 @@ export async function loadSession(req: FastifyRequest, reply: FastifyReply) {
     sessionId: row.sessionId,
     username: row.username,
     isSuperAdmin: row.isSuperAdmin,
+    isDirector: await isUserDirector(db(), row.userId),
     companyId,
     permissions: row.isSuperAdmin ? new Set() : await permissionsFor(db(), row.userId, companyId),
     ip: req.ip,
