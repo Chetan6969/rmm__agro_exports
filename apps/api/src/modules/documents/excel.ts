@@ -161,7 +161,8 @@ function bankEntries(b: Row | null): Entry[] {
     { k: 'Bank', v: [b.bankName, b.branch].filter(Boolean).join(', ') },
     { k: 'Account no.', v: str(b.accountNumber) },
     { k: 'SWIFT', v: str(b.swiftCode) },
-    { k: 'IFSC / AD code', v: [b.ifsc, b.adCode].filter(Boolean).join(' / ') },
+    { k: 'IFSC', v: str(b.ifsc) },
+    { k: 'AD code', v: str(b.adCode) },
     { k: 'IBAN', v: str(b.iban) },
     { k: 'Intermediary bank', v: str(b.intermediaryBank) },
   ];
