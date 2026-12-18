@@ -395,7 +395,7 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
           w.header(true);
           head();
         }
-        w.y += 4;
+        w.y += 7;
         pdf.font('Helvetica-Bold').fontSize(8.8).fillColor(ACCENT).text(name, col.sno, w.y, { width: RIGHT - col.sno });
         w.y = pdf.y + 3;
         pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.3).stroke(RULE);
@@ -419,8 +419,9 @@ async function vendorPoPdf(tx: Tx, poId: string): Promise<{ name: string; body: 
         pdf.text(unit, col.unit.x, top, { width: col.unit.w });
         pdf.text(rate, col.rate.x, top, { width: col.rate.w, align: 'right' });
         pdf.text(amt, col.amt.x, top, { width: col.amt.w, align: 'right' });
+        // No rule between component sub-rows — they read as a simple list; only the
+        // major packaging-type headings are separated by a line (see groupHeading).
         w.y += h;
-        pdf.moveTo(LEFT, w.y).lineTo(RIGHT, w.y).lineWidth(0.4).stroke(RULE);
       };
 
       w.ensure(44);
