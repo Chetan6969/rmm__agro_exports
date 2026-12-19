@@ -25,6 +25,7 @@ interface Dashboard {
   };
   pipeline: Bucket[];
   unactioned: { total: { count: number; value_rpt: string; qty_mt: string }; orders: Record<string, unknown>[] };
+  byCompany: { company: string; invoiced_rpt: number; received_rpt: number; outstanding_rpt: number; pipeline_mt: number }[];
 }
 interface Member { userId: string; username: string; fullName: string; addedAt: string }
 interface Geo { currency: 'USD' | 'INR'; countries: GeoCountry[]; money: GeoSeries; goods: GeoSeries }
@@ -132,7 +133,7 @@ export function DirectorsPage() {
     <div className="flex flex-1 flex-col overflow-hidden bg-slate-50">
       <PageHeader
         title="Directors board"
-        subtitle={`${session.activeCompany.name} · confidential — directors only`}
+        subtitle={`All companies combined · confidential — directors only`}
         actions={
           <div className="flex overflow-hidden rounded-lg border border-slate-200 text-[12px]">
             {(['USD', 'INR'] as const).map((c) => (
@@ -154,6 +155,21 @@ export function DirectorsPage() {
               <Kpi label="In pipeline" value={mt(pipeMt)} tone="violet" icon={<Ship className="size-5" />} sub={`${pipeCntr} containers to ship`} />
               <Kpi label="Buyers" value={String(a?.counts.buyers ?? 0)} tone="teal" icon={<Users className="size-5" />} sub={`${a?.counts.orders ?? 0} open orders`} />
             </div>
+
+            {/* Per-company split — so directors see each company without switching */}
+            <Panel title="By company" subtitle={`Invoiced, received, outstanding & pipeline per company (${ccy})`}>
+              <SimpleTable
+                empty="No company activity yet"
+                columns={[
+                  { key: 'company', label: 'Company' },
+                  { key: 'invoiced_rpt', label: `Invoiced (${ccy})`, num: true, render: (r) => money(num(r.invoiced_rpt), ccy) },
+                  { key: 'received_rpt', label: `Received (${ccy})`, num: true, render: (r) => money(num(r.received_rpt), ccy) },
+                  { key: 'outstanding_rpt', label: `Outstanding (${ccy})`, num: true, render: (r) => money(num(r.outstanding_rpt), ccy) },
+                  { key: 'pipeline_mt', label: 'Pipeline (MT)', num: true, render: (r) => num(r.pipeline_mt).toLocaleString('en-IN', { maximumFractionDigits: 2 }) },
+                ]}
+                rows={(d.byCompany ?? []) as unknown as Record<string, unknown>[]}
+              />
+            </Panel>
 
             {/* Export invoice life cycle — the director's track sheet, every lot's full journey */}
             <InvoiceLifecycle />
@@ -227,6 +243,7 @@ export function DirectorsPage() {
               <SimpleTable
                 empty="Nothing due in this window"
                 columns={[
+                  { key: 'company', label: 'Company' },
                   { key: 'number', label: 'Invoice' },
                   { key: 'buyer', label: 'Buyer' },
                   { key: 'lc_number', label: 'LC no.' },
@@ -242,6 +259,7 @@ export function DirectorsPage() {
               <SimpleTable
                 empty="Every confirmed order has an invoice or packaging ordered"
                 columns={[
+                  { key: 'company', label: 'Company' },
                   { key: 'number', label: 'Order' },
                   { key: 'date', label: 'Date' },
                   { key: 'buyer', label: 'Buyer' },
@@ -270,6 +288,7 @@ type LcRow = Record<string, unknown>;
 
 /** Columns of the export-invoice life cycle table, in the directors' requested order. */
 const LC_COLS: { key: string; label: string; numeric?: boolean; get: (r: LcRow) => string }[] = [
+  { key: 'company', label: 'Company', get: (r) => lcTxt(r.company) },
   { key: 'invoice_number', label: 'Export invoice', get: (r) => lcTxt(r.invoice_number) },
   { key: 'buyer_po_ref', label: 'PO number', get: (r) => lcTxt(r.buyer_po_ref) },
   { key: 'buyer', label: 'Buyer', get: (r) => lcTxt(r.buyer) },
@@ -301,7 +320,7 @@ function InvoiceLifecycle() {
   });
   const all = q.data?.rows ?? [];
   const s = search.trim().toLowerCase();
-  const searchKeys = ['invoice_number', 'order_number', 'buyer_po_ref', 'buyer', 'destination', 'origin', 'vessel', 'bl_number', 'egm_no', 'gateway_egm', 'sb_number', 'dhl_details'];
+  const searchKeys = ['company', 'invoice_number', 'order_number', 'buyer_po_ref', 'buyer', 'destination', 'origin', 'vessel', 'bl_number', 'egm_no', 'gateway_egm', 'sb_number', 'dhl_details'];
   const rows = s ? all.filter((r) => searchKeys.some((k) => String(r[k] ?? '').toLowerCase().includes(s))) : all;
 
   const exportCsv = () => {

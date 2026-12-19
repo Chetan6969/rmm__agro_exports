@@ -4,26 +4,35 @@
  * ignores super-admin / admin status and returns a plain 404 to everyone else, so the board's
  * existence stays hidden.
  *
- * Dashboard figures are company-scoped (RLS inside inTenantTx) and reported in USD or INR.
+ * Dashboard figures span ALL companies at once (directors don't switch companies) and are
+ * reported in USD or INR.
  * Managing the allowlist is done here too (a director can add/remove directors) — there is no
  * screen for it anywhere else, so no admin can see or change who is a director.
  */
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { db } from '../../db/client.js';
+import { adminDb, db, type DB } from '../../db/client.js';
 import { directors, users } from '../../db/schema/index.js';
-import { inTenantTx, requireCompany, requireCtx, requireDirector } from '../../core/context.js';
+import { requireCtx, requireDirector } from '../../core/context.js';
 import { badRequest } from '../../core/errors.js';
 import { ensureUsdHistory } from '../exchange-rates.js';
 import { fx, type MisCurrency } from '../mis/filter.js';
 
 const ccyOf = (q: Record<string, unknown>): MisCurrency => (String(q?.ccy ?? '').toUpperCase() === 'INR' ? 'INR' : 'USD');
 
+/**
+ * Directors board spans EVERY company at once (directors don't switch companies). Reads run on the
+ * admin connection, which bypasses Row Level Security, so one query returns all companies' data.
+ */
+function crossCompany<T>(fn: (tx: DB) => Promise<T>): Promise<T> {
+  return fn(adminDb());
+}
+
 /** Director-facing payments + pipeline board for the active company. */
-async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
+async function dashboard(ccy: MisCurrency) {
   if (ccy === 'USD') {
-    const [first] = (await inTenantTx(ctx, (tx) =>
+    const [first] = (await crossCompany((tx) =>
       tx.execute(sql`select to_char(min(d), 'YYYY-MM-DD') as d from (
         select min(document_date) as d from commercial_invoices where deleted_at is null
         union all select min(document_date) from proforma_invoices where deleted_at is null) x`),
@@ -33,7 +42,7 @@ async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
   const ciFx = fx('ci', ccy);
   const piFx = fx('pi', ccy);
 
-  return inTenantTx(ctx, async (tx) => {
+  return crossCompany(async (tx) => {
     const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
     const one = async (q: ReturnType<typeof sql>) => (await rows(q))[0] ?? {};
 
@@ -83,6 +92,7 @@ async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
     // The actual overdue / soon-due invoices (list), for action.
     const dueList = await rows(sql`${recvCte}
       select ci.document_number as number,
+             coalesce(co.name, '-') as company,
              to_char(r.due_date, 'YYYY-MM-DD') as due_date,
              (r.due_date - current_date)::int as days,
              coalesce(cust.name, ci.buyer_id_text, '-') as buyer,
@@ -92,6 +102,7 @@ async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
              ci.lc_number
         from recv r
         join commercial_invoices ci on ci.id = r.id
+        left join companies co on co.id = ci.company_id
         left join customers cust on cust.id = ci.buyer_id
         left join currencies cur on cur.id = ci.currency_id
        where r.pending_native > 0.005 and (r.due_date is null or r.due_date <= current_date + 90)
@@ -124,6 +135,7 @@ async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
                    and ci.deleted_at is null and ci.status <> 'CANCELLED')`;
     const unactioned = await rows(sql`
       select pi.document_number as number,
+             coalesce(co.name, '-') as company,
              to_char(pi.document_date, 'YYYY-MM-DD') as date,
              coalesce(cust.name, pi.buyer_id_text, '-') as buyer,
              coalesce(cur.code, '') as currency,
@@ -131,6 +143,7 @@ async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
              (pi.grand_total * ${piFx})::text as value_rpt,
              pi.total_quantity_mt::text as qty_mt
         from proforma_invoices pi
+        left join companies co on co.id = pi.company_id
         left join customers cust on cust.id = pi.buyer_id
         left join currencies cur on cur.id = pi.currency_id
        where pi.deleted_at is null and pi.status = 'CONFIRMED'
@@ -144,19 +157,41 @@ async function dashboard(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
        where pi.deleted_at is null and pi.status = 'CONFIRMED'
          and not ${hasInvoice} and not ${packagingOrdered}`);
 
+    // Per-company split: invoiced / received / outstanding + goods still in the pipeline.
+    const byCompany = (await rows(sql`
+      select c.name as company,
+             coalesce((select sum(ci.invoice_total * ${ciFx}) from commercial_invoices ci
+                        where ci.company_id = c.id and ci.deleted_at is null and ci.status <> 'CANCELLED'), 0)::float8 as invoiced,
+             coalesce((select sum(p.amount * ${ciFx}) from payments p
+                        join commercial_invoices ci on ci.id = p.commercial_invoice_id
+                        where ci.company_id = c.id and p.deleted_at is null and ci.deleted_at is null and ci.status <> 'CANCELLED'), 0)::float8 as received,
+             coalesce((select sum(s.quantity_mt) from shipments s
+                        where s.company_id = c.id and s.status in ('PLANNED', 'IN_PROGRESS')), 0)::float8 as pipeline_mt
+        from companies c`))
+      .map((r) => ({
+        company: String(r.company),
+        invoiced_rpt: Math.round(Number(r.invoiced) * 100) / 100,
+        received_rpt: Math.round(Number(r.received) * 100) / 100,
+        outstanding_rpt: Math.round((Number(r.invoiced) - Number(r.received)) * 100) / 100,
+        pipeline_mt: Math.round(Number(r.pipeline_mt) * 1000) / 1000,
+      }))
+      .filter((r) => r.invoiced_rpt > 0.5 || r.received_rpt > 0.5 || r.pipeline_mt > 0.001)
+      .sort((a, b) => b.invoiced_rpt - a.invoiced_rpt);
+
     return {
       currency: ccy,
       receivables: { buckets, invoiced_rpt: money.invoiced_rpt, received_rpt: received.received_rpt, dueList },
       pipeline,
       unactioned: { total: unactionedTotal, orders: unactioned },
+      byCompany,
     };
   });
 }
 
 /** Country-wise money (receivables) + goods (shipment MT), plus a 6-month outlook, for the charts. */
-async function geo(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
+async function geo(ccy: MisCurrency) {
   if (ccy === 'USD') {
-    const [first] = (await inTenantTx(ctx, (tx) =>
+    const [first] = (await crossCompany((tx) =>
       tx.execute(sql`select to_char(min(d), 'YYYY-MM-DD') as d from (
         select min(document_date) as d from commercial_invoices where deleted_at is null
         union all select min(document_date) from proforma_invoices where deleted_at is null) x`),
@@ -165,7 +200,7 @@ async function geo(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
   }
   const ciFx = fx('ci', ccy);
 
-  return inTenantTx(ctx, async (tx) => {
+  return crossCompany(async (tx) => {
     const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
     const n = (v: unknown) => Number(v ?? 0);
 
@@ -287,16 +322,16 @@ async function geo(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
 }
 
 /** Richer MIS: top buyers, goods by product, a 12-month invoiced-vs-received trend, and headline counts. */
-async function analytics(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
+async function analytics(ccy: MisCurrency) {
   if (ccy === 'USD') {
-    const [first] = (await inTenantTx(ctx, (tx) =>
+    const [first] = (await crossCompany((tx) =>
       tx.execute(sql`select to_char(min(document_date), 'YYYY-MM-DD') as d from commercial_invoices where deleted_at is null`),
     )) as unknown as { d: string | null }[];
     if (first?.d) await ensureUsdHistory(first.d);
   }
   const ciFx = fx('ci', ccy);
 
-  return inTenantTx(ctx, async (tx) => {
+  return crossCompany(async (tx) => {
     const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
     const one = async (q: ReturnType<typeof sql>) => (await rows(q))[0] ?? {};
     const n = (v: unknown) => Number(v ?? 0);
@@ -395,8 +430,8 @@ async function analytics(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
  * shipping bill, origin/destination, factory dispatch, vessel, EGM, BL, LEO, document dispatch,
  * courier and money received (with date). Amounts are left in each document's own currency.
  */
-async function lifecycle(ctx: ReturnType<typeof requireCtx>) {
-  return inTenantTx(ctx, async (tx) => {
+async function lifecycle() {
+  return crossCompany(async (tx) => {
     const rows = (await tx.execute(sql`
       select s.id,
              s.lot_no,
@@ -425,12 +460,14 @@ async function lifecycle(ctx: ReturnType<typeof requireCtx>) {
              s.dhl_details,
              pi.document_number as order_number,
              pi.buyer_po_ref,
+             coalesce(co.name, '-') as company,
              coalesce(cust.name, nullif(pi.buyer_id_text, ''), '-') as buyer,
              coalesce(cur.code, '') as currency,
              coalesce(pp.paid, 0)::text as received,
              to_char(pp.last_paid, 'YYYY-MM-DD') as received_date
         from shipments s
         join proforma_invoices pi on pi.id = s.proforma_invoice_id
+        left join companies co on co.id = s.company_id
         left join customers cust on cust.id = pi.buyer_id
         left join commercial_invoices ci on ci.id = s.commercial_invoice_id
         left join currencies cur on cur.id = ci.currency_id
@@ -454,31 +491,23 @@ async function listMembers() {
 
 export async function directorsRoutes(app: FastifyInstance) {
   app.get('/directors/dashboard', async (req) => {
-    const ctx = requireCtx(req);
-    requireDirector(ctx);
-    requireCompany(ctx);
-    return dashboard(ctx, ccyOf(req.query as Record<string, unknown>));
+    requireDirector(requireCtx(req));
+    return dashboard(ccyOf(req.query as Record<string, unknown>));
   });
 
   app.get('/directors/geo', async (req) => {
-    const ctx = requireCtx(req);
-    requireDirector(ctx);
-    requireCompany(ctx);
-    return geo(ctx, ccyOf(req.query as Record<string, unknown>));
+    requireDirector(requireCtx(req));
+    return geo(ccyOf(req.query as Record<string, unknown>));
   });
 
   app.get('/directors/analytics', async (req) => {
-    const ctx = requireCtx(req);
-    requireDirector(ctx);
-    requireCompany(ctx);
-    return analytics(ctx, ccyOf(req.query as Record<string, unknown>));
+    requireDirector(requireCtx(req));
+    return analytics(ccyOf(req.query as Record<string, unknown>));
   });
 
   app.get('/directors/lifecycle', async (req) => {
-    const ctx = requireCtx(req);
-    requireDirector(ctx);
-    requireCompany(ctx);
-    return lifecycle(ctx);
+    requireDirector(requireCtx(req));
+    return lifecycle();
   });
 
   app.get('/directors/members', async (req) => {

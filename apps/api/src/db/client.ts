@@ -25,10 +25,34 @@ export function db(): DB {
   return dbInstance;
 }
 
+let adminSqlClient: postgres.Sql | null = null;
+let adminDbInstance: DB | null = null;
+
+/**
+ * Admin (superuser) database — bypasses Row Level Security, so queries see every company.
+ * Used ONLY for the hidden, read-only Directors board (cross-company MIS). Never for writes
+ * or for ordinary tenant-scoped requests.
+ */
+export function adminDb(): DB {
+  if (!adminDbInstance) {
+    adminSqlClient = connect(config.databaseAdminUrl(), {
+      max: 5,
+      idle_timeout: 30,
+      types: { date: { to: 1082, from: [1082], serialize: (v: string) => v, parse: (v: string) => v } },
+      onnotice: () => {},
+    });
+    adminDbInstance = drizzle(adminSqlClient, { schema, casing: 'snake_case' });
+  }
+  return adminDbInstance;
+}
+
 export async function closeDb() {
   await sqlClient?.end({ timeout: 5 });
+  await adminSqlClient?.end({ timeout: 5 });
   sqlClient = null;
   dbInstance = null;
+  adminSqlClient = null;
+  adminDbInstance = null;
 }
 
 /**
