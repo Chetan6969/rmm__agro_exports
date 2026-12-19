@@ -5,7 +5,7 @@
  * default, so they never see this screen or its data.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Banknote, CalendarClock, Package, Ship, Users, Wallet } from 'lucide-react';
+import { AlertTriangle, Banknote, CalendarClock, Download, Package, Search, Ship, Users, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -25,6 +25,7 @@ interface Dashboard {
   };
   pipeline: Bucket[];
   unactioned: { total: { count: number; value_rpt: string; qty_mt: string }; orders: Record<string, unknown>[] };
+  byCompany: { company: string; invoiced_rpt: number; received_rpt: number; outstanding_rpt: number; pipeline_mt: number }[];
 }
 interface Member { userId: string; username: string; fullName: string; addedAt: string }
 interface Geo { currency: 'USD' | 'INR'; countries: GeoCountry[]; money: GeoSeries; goods: GeoSeries }
@@ -132,7 +133,7 @@ export function DirectorsPage() {
     <div className="flex flex-1 flex-col overflow-hidden bg-slate-50">
       <PageHeader
         title="Directors board"
-        subtitle={`${session.activeCompany.name} · confidential — directors only`}
+        subtitle={`All companies combined · confidential — directors only`}
         actions={
           <div className="flex overflow-hidden rounded-lg border border-slate-200 text-[12px]">
             {(['USD', 'INR'] as const).map((c) => (
@@ -154,6 +155,24 @@ export function DirectorsPage() {
               <Kpi label="In pipeline" value={mt(pipeMt)} tone="violet" icon={<Ship className="size-5" />} sub={`${pipeCntr} containers to ship`} />
               <Kpi label="Buyers" value={String(a?.counts.buyers ?? 0)} tone="teal" icon={<Users className="size-5" />} sub={`${a?.counts.orders ?? 0} open orders`} />
             </div>
+
+            {/* Per-company split — so directors see each company without switching */}
+            <Panel title="By company" subtitle={`Invoiced, received, outstanding & pipeline per company (${ccy})`}>
+              <SimpleTable
+                empty="No company activity yet"
+                columns={[
+                  { key: 'company', label: 'Company' },
+                  { key: 'invoiced_rpt', label: `Invoiced (${ccy})`, num: true, render: (r) => money(num(r.invoiced_rpt), ccy) },
+                  { key: 'received_rpt', label: `Received (${ccy})`, num: true, render: (r) => money(num(r.received_rpt), ccy) },
+                  { key: 'outstanding_rpt', label: `Outstanding (${ccy})`, num: true, render: (r) => money(num(r.outstanding_rpt), ccy) },
+                  { key: 'pipeline_mt', label: 'Pipeline (MT)', num: true, render: (r) => num(r.pipeline_mt).toLocaleString('en-IN', { maximumFractionDigits: 2 }) },
+                ]}
+                rows={(d.byCompany ?? []) as unknown as Record<string, unknown>[]}
+              />
+            </Panel>
+
+            {/* Export invoice life cycle — the director's track sheet, every lot's full journey */}
+            <InvoiceLifecycle />
 
             {/* Money at a glance: where it stands, and the 12-month flow */}
             <div className="grid gap-4 xl:grid-cols-3">
@@ -224,6 +243,7 @@ export function DirectorsPage() {
               <SimpleTable
                 empty="Nothing due in this window"
                 columns={[
+                  { key: 'company', label: 'Company' },
                   { key: 'number', label: 'Invoice' },
                   { key: 'buyer', label: 'Buyer' },
                   { key: 'lc_number', label: 'LC no.' },
@@ -239,6 +259,7 @@ export function DirectorsPage() {
               <SimpleTable
                 empty="Every confirmed order has an invoice or packaging ordered"
                 columns={[
+                  { key: 'company', label: 'Company' },
                   { key: 'number', label: 'Order' },
                   { key: 'date', label: 'Date' },
                   { key: 'buyer', label: 'Buyer' },
@@ -254,6 +275,115 @@ export function DirectorsPage() {
         )}
       </div>
     </div>
+  );
+}
+
+const lcDate = (s: unknown) => (s ? new Date(`${String(s)}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
+const lcTxt = (s: unknown) => {
+  const v = s == null ? '' : String(s);
+  return v.trim() === '' ? '—' : v;
+};
+const lcAmt = (v: unknown, ccy: unknown) => (v == null || String(v).trim() === '' ? '—' : `${ccy ? `${String(ccy)} ` : ''}${num(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
+type LcRow = Record<string, unknown>;
+
+/** Columns of the export-invoice life cycle table, in the directors' requested order. */
+const LC_COLS: { key: string; label: string; numeric?: boolean; get: (r: LcRow) => string }[] = [
+  { key: 'company', label: 'Company', get: (r) => lcTxt(r.company) },
+  { key: 'invoice_number', label: 'Export invoice', get: (r) => lcTxt(r.invoice_number) },
+  { key: 'buyer_po_ref', label: 'PO number', get: (r) => lcTxt(r.buyer_po_ref) },
+  { key: 'buyer', label: 'Buyer', get: (r) => lcTxt(r.buyer) },
+  { key: 'quantity_mt', label: 'Qty (MT)', numeric: true, get: (r) => num(r.quantity_mt).toLocaleString('en-IN', { maximumFractionDigits: 3 }) },
+  { key: 'container_count', label: 'Cntrs', numeric: true, get: (r) => String(r.container_count ?? 0) },
+  { key: 'invoice_amount', label: 'Amount', numeric: true, get: (r) => lcAmt(r.invoice_amount, r.currency) },
+  { key: 'origin', label: 'Shipment from', get: (r) => lcTxt(r.origin) },
+  { key: 'destination', label: 'Destination', get: (r) => lcTxt(r.destination) },
+  { key: 'factory_dispatch_date', label: 'Factory dispatch', get: (r) => lcDate(r.factory_dispatch_date) },
+  { key: 'sb', label: 'Shipping bill', get: (r) => (r.sb_number ? `${String(r.sb_number)} · ${lcDate(r.sb_date)}` : lcDate(r.sb_date)) },
+  { key: 'vessel', label: 'Vessel · ETD', get: (r) => `${lcTxt(r.vessel)}${r.etd ? ` · ${lcDate(r.etd)}` : ''}` },
+  { key: 'egm', label: 'EGM', get: (r) => (r.egm_no ? `${String(r.egm_no)}${r.egm_date ? ` · ${lcDate(r.egm_date)}` : ''}` : '—') },
+  { key: 'gateway_egm', label: 'Gateway EGM', get: (r) => lcTxt(r.gateway_egm) },
+  { key: 'bl', label: 'BL', get: (r) => (r.bl_number ? `${String(r.bl_number)}${r.bl_date ? ` · ${lcDate(r.bl_date)}` : ''}` : '—') },
+  { key: 'leo_date', label: 'LEO', get: (r) => lcDate(r.leo_date) },
+  { key: 'doc_dispatch_date', label: 'Doc dispatch', get: (r) => lcDate(r.doc_dispatch_date) },
+  { key: 'dhl_details', label: 'DHL / courier', get: (r) => lcTxt(r.dhl_details) },
+  { key: 'received', label: 'Received', numeric: true, get: (r) => (num(r.received) > 0 ? `${lcAmt(r.received, r.currency)}${r.received_date ? ` · ${lcDate(r.received_date)}` : ''}` : '—') },
+];
+
+/** Full export-invoice journey, one row per lot: searchable, horizontally scrollable, CSV-exportable. */
+function InvoiceLifecycle() {
+  const { session } = useSession();
+  const [search, setSearch] = useState('');
+  const q = useQuery({
+    queryKey: ['directors', 'lifecycle', session?.activeCompany?.id],
+    queryFn: () => api.get<{ rows: LcRow[] }>('/directors/lifecycle'),
+    enabled: !!session?.isDirector && !!session?.activeCompany,
+  });
+  const all = q.data?.rows ?? [];
+  const s = search.trim().toLowerCase();
+  const searchKeys = ['company', 'invoice_number', 'order_number', 'buyer_po_ref', 'buyer', 'destination', 'origin', 'vessel', 'bl_number', 'egm_no', 'gateway_egm', 'sb_number', 'dhl_details'];
+  const rows = s ? all.filter((r) => searchKeys.some((k) => String(r[k] ?? '').toLowerCase().includes(s))) : all;
+
+  const exportCsv = () => {
+    const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const lines = [LC_COLS.map((c) => c.label), ...rows.map((r) => LC_COLS.map((c) => c.get(r)))];
+    const csv = lines.map((line) => line.map((c) => esc(String(c))).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `invoice-lifecycle-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Panel
+      title="Export invoice life cycle"
+      subtitle={`Every lot's full journey — PO, qty, amount, shipping bill, EGM, BL, dispatch, courier & payment · ${all.length} invoice(s)`}
+      right={
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <Search className="absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-slate-400" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Invoice, PO, buyer, vessel…" className="field-input w-56 pl-7 text-[12px]" aria-label="Search lifecycle" />
+          </div>
+          <Button variant="ghost" icon={<Download className="size-3.5" />} onClick={exportCsv} disabled={!rows.length}>
+            CSV
+          </Button>
+        </div>
+      }
+    >
+      {q.isLoading ? (
+        <Spinner label="Loading…" />
+      ) : q.error ? (
+        <ErrorBox error={q.error} />
+      ) : !rows.length ? (
+        <p className="py-6 text-center text-[12.5px] text-slate-400">{all.length ? 'No invoices match your search.' : 'No shipments/lots yet. Plan an order and fill its tracking in the Shipment tracker.'}</p>
+      ) : (
+        <div className="max-h-[70vh] overflow-auto rounded border border-slate-100">
+          <table className="w-full text-[12px] whitespace-nowrap">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-left text-[11px] text-slate-500">
+              <tr>
+                {LC_COLS.map((c) => (
+                  <th key={c.key} className="border-b border-slate-200 px-2.5 py-1.5 font-medium">
+                    {c.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={String(r.id ?? i)} className="border-t border-slate-100 hover:bg-slate-50">
+                  {LC_COLS.map((c) => (
+                    <td key={c.key} className={`px-2.5 py-1.5 ${c.numeric ? 'tabular-nums' : ''}`}>
+                      {c.get(r)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
   );
 }
 

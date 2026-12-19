@@ -261,6 +261,14 @@ export const TRACK_FIELDS: { key: string; label: string; type?: 'date' | 'select
   { key: 'blNumber', label: 'BL no.' },
   { key: 'blDate', label: 'BL date', type: 'date' },
   { key: 'blStatus', label: 'BL status', type: 'select' },
+  { key: 'origin', label: 'Shipment from (origin)' },
+  { key: 'destination', label: 'Destination (port)' },
+  { key: 'factoryDispatchDate', label: 'Factory dispatch / stuffing date', type: 'date' },
+  { key: 'egmNo', label: 'EGM no.' },
+  { key: 'egmDate', label: 'EGM date', type: 'date' },
+  { key: 'gatewayEgm', label: 'Gateway EGM' },
+  { key: 'docDispatchDate', label: 'Document dispatch date', type: 'date' },
+  { key: 'dhlDetails', label: 'DHL / courier details' },
 ];
 
 export function LotModal({ id, onClose }: { id: string; onClose: () => void }) {
