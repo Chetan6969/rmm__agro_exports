@@ -390,6 +390,60 @@ async function analytics(ctx: ReturnType<typeof requireCtx>, ccy: MisCurrency) {
   });
 }
 
+/**
+ * Export-invoice life cycle: one row per lot/shipment with its whole journey — PO, qty, amount,
+ * shipping bill, origin/destination, factory dispatch, vessel, EGM, BL, LEO, document dispatch,
+ * courier and money received (with date). Amounts are left in each document's own currency.
+ */
+async function lifecycle(ctx: ReturnType<typeof requireCtx>) {
+  return inTenantTx(ctx, async (tx) => {
+    const rows = (await tx.execute(sql`
+      select s.id,
+             s.lot_no,
+             s.market,
+             s.status,
+             s.invoice_number,
+             s.quantity_mt::text as quantity_mt,
+             s.container_count,
+             s.invoice_amount::text as invoice_amount,
+             s.sb_number,
+             to_char(s.sb_date, 'YYYY-MM-DD') as sb_date,
+             s.origin,
+             s.destination,
+             to_char(s.factory_dispatch_date, 'YYYY-MM-DD') as factory_dispatch_date,
+             s.vessel,
+             to_char(s.etd, 'YYYY-MM-DD') as etd,
+             to_char(s.eta, 'YYYY-MM-DD') as eta,
+             s.egm_no,
+             to_char(s.egm_date, 'YYYY-MM-DD') as egm_date,
+             s.gateway_egm,
+             s.bl_number,
+             to_char(s.bl_date, 'YYYY-MM-DD') as bl_date,
+             s.bl_status,
+             to_char(s.leo_date, 'YYYY-MM-DD') as leo_date,
+             to_char(s.doc_dispatch_date, 'YYYY-MM-DD') as doc_dispatch_date,
+             s.dhl_details,
+             pi.document_number as order_number,
+             pi.buyer_po_ref,
+             coalesce(cust.name, nullif(pi.buyer_id_text, ''), '-') as buyer,
+             coalesce(cur.code, '') as currency,
+             coalesce(pp.paid, 0)::text as received,
+             to_char(pp.last_paid, 'YYYY-MM-DD') as received_date
+        from shipments s
+        join proforma_invoices pi on pi.id = s.proforma_invoice_id
+        left join customers cust on cust.id = pi.buyer_id
+        left join commercial_invoices ci on ci.id = s.commercial_invoice_id
+        left join currencies cur on cur.id = ci.currency_id
+        left join (select commercial_invoice_id, sum(amount) as paid, max(payment_date) as last_paid
+                     from payments where deleted_at is null group by 1) pp
+               on pp.commercial_invoice_id = s.commercial_invoice_id
+       where s.deleted_at is null and pi.deleted_at is null
+       order by coalesce(s.etd, s.target_ship_date, s.bl_date, '1900-01-01') desc, pi.document_number desc, s.lot_no
+       limit 1000`)) as unknown as Record<string, unknown>[];
+    return { rows };
+  });
+}
+
 async function listMembers() {
   return db()
     .select({ userId: directors.userId, username: users.username, fullName: users.fullName, addedAt: directors.createdAt })
@@ -418,6 +472,13 @@ export async function directorsRoutes(app: FastifyInstance) {
     requireDirector(ctx);
     requireCompany(ctx);
     return analytics(ctx, ccyOf(req.query as Record<string, unknown>));
+  });
+
+  app.get('/directors/lifecycle', async (req) => {
+    const ctx = requireCtx(req);
+    requireDirector(ctx);
+    requireCompany(ctx);
+    return lifecycle(ctx);
   });
 
   app.get('/directors/members', async (req) => {

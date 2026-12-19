@@ -47,6 +47,15 @@ export const shipments = pgTable(
     sbNumber: text('sb_number'),
     sbDate: date('sb_date'),
     leoDate: date('leo_date'),
+    // Export-invoice lifecycle (director's track sheet): customs manifest, origin/destination, dispatch and courier.
+    origin: text('origin'), // loading point / port of dispatch (e.g. Powerkheda, Mundra)
+    destination: text('destination'), // discharge port / destination (free text)
+    factoryDispatchDate: date('factory_dispatch_date'), // last container stuffing / truck dispatch from factory
+    egmNo: text('egm_no'), // Export General Manifest number
+    egmDate: date('egm_date'),
+    gatewayEgm: text('gateway_egm'), // gateway-port EGM number
+    docDispatchDate: date('doc_dispatch_date'), // date the export documents were couriered
+    dhlDetails: text('dhl_details'), // courier (DHL) AWB / tracking details
     ...recordColumns(),
   },
   (t) => [index('shipments_company_idx').on(t.companyId), index('shipments_pi_idx').on(t.proformaInvoiceId)],

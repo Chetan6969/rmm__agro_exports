@@ -219,6 +219,14 @@ const trackingSchema = z.object({
   sbNumber: z.string().trim().max(40).nullable().optional(),
   sbDate: z.string().regex(dateRx).nullable().optional(),
   leoDate: z.string().regex(dateRx).nullable().optional(),
+  origin: z.string().trim().max(120).nullable().optional(),
+  destination: z.string().trim().max(120).nullable().optional(),
+  factoryDispatchDate: z.string().regex(dateRx).nullable().optional(),
+  egmNo: z.string().trim().max(60).nullable().optional(),
+  egmDate: z.string().regex(dateRx).nullable().optional(),
+  gatewayEgm: z.string().trim().max(60).nullable().optional(),
+  docDispatchDate: z.string().regex(dateRx).nullable().optional(),
+  dhlDetails: z.string().trim().max(200).nullable().optional(),
 });
 
 // ------------------------------------------------------------------ vendor PO PDF
