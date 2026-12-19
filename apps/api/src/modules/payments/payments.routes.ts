@@ -11,7 +11,7 @@ import { badRequest, notFound } from '../../core/errors.js';
 import type { Tx } from '../../db/client.js';
 import { docTables } from '../../db/schema/documents.js';
 import { masterTables } from '../../db/schema/masters.js';
-import { payments } from '../../db/schema/payments.js';
+import { paymentSchedule, payments } from '../../db/schema/payments.js';
 
 const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
@@ -21,6 +21,13 @@ const paymentSchema = z.object({
   amount: z.string().refine((v) => isDecimal(v) && isPositive(v), 'Enter an amount above 0'),
   mode: z.string().max(64).optional().nullable(),
   reference: z.string().max(128).optional().nullable(),
+  note: z.string().max(500).optional().nullable(),
+});
+
+const scheduleSchema = z.object({
+  commercialInvoiceId: z.uuid(),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick an expected date'),
+  amount: z.string().refine((v) => isDecimal(v) && isPositive(v), 'Enter an amount above 0'),
   note: z.string().max(500).optional().nullable(),
 });
 
@@ -45,9 +52,15 @@ export async function listPayments(tx: Tx, ctx: RequestContext, invoiceId: strin
     .from(payments)
     .where(and(eq(payments.commercialInvoiceId, invoiceId), isNull(payments.deletedAt)))
     .orderBy(desc(payments.paymentDate), desc(payments.createdAt))) as Record<string, unknown>[];
+  const schedule = (await tx
+    .select()
+    .from(paymentSchedule)
+    .where(and(eq(paymentSchedule.commercialInvoiceId, invoiceId), isNull(paymentSchedule.deletedAt)))
+    .orderBy(paymentSchedule.dueDate)) as Record<string, unknown>[];
   const received = add(rows.map((r) => str(r.amount)), 2);
   const invoiceTotal = round(str(inv.total), 2);
-  return { invoiceNumber: inv.number, currency: inv.currency ?? '', invoiceTotal, received, pending: sub(invoiceTotal, received, 2), rows };
+  const scheduled = add(schedule.map((r) => str(r.amount)), 2);
+  return { invoiceNumber: inv.number, currency: inv.currency ?? '', invoiceTotal, received, pending: sub(invoiceTotal, received, 2), rows, schedule, scheduled };
 }
 
 export async function createPayment(tx: Tx, ctx: RequestContext, body: unknown) {
@@ -74,6 +87,30 @@ export async function deletePayment(tx: Tx, ctx: RequestContext, id: string) {
   return listPayments(tx, ctx, before.commercialInvoiceId as string);
 }
 
+export async function createSchedule(tx: Tx, ctx: RequestContext, body: unknown) {
+  const companyId = requireCompany(ctx);
+  requirePerm(ctx, 'sales.payments', 'create');
+  const p = scheduleSchema.parse(body);
+  const inv = await invoiceSummary(tx, p.commercialInvoiceId);
+  if (!inv) throw badRequest('That commercial invoice is not available', { fields: { commercialInvoiceId: 'Not found' } });
+  const [row] = (await tx
+    .insert(paymentSchedule)
+    .values({ commercialInvoiceId: p.commercialInvoiceId, dueDate: p.dueDate, amount: p.amount, note: p.note ?? null, companyId, createdBy: ctx.userId, updatedBy: ctx.userId })
+    .returning()) as Record<string, unknown>[];
+  await audit(tx, ctx, { entity: 'payment_schedule', recordId: row.id as string, action: 'create', after: row, meta: { invoice: inv.number, amount: p.amount, dueDate: p.dueDate } });
+  return listPayments(tx, ctx, p.commercialInvoiceId);
+}
+
+export async function deleteSchedule(tx: Tx, ctx: RequestContext, id: string) {
+  requireCompany(ctx);
+  requirePerm(ctx, 'sales.payments', 'delete');
+  const [before] = (await tx.select().from(paymentSchedule).where(and(eq(paymentSchedule.id, id), isNull(paymentSchedule.deletedAt)))) as Record<string, unknown>[];
+  if (!before) throw notFound('Scheduled payment not found');
+  await tx.update(paymentSchedule).set({ deletedAt: new Date(), deletedBy: ctx.userId }).where(eq(paymentSchedule.id, id));
+  await audit(tx, ctx, { entity: 'payment_schedule', recordId: id, action: 'delete', before });
+  return listPayments(tx, ctx, before.commercialInvoiceId as string);
+}
+
 export async function paymentsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { invoice?: string } }>('/payments', async (req) => {
     const ctx = requireCtx(req);
@@ -87,5 +124,13 @@ export async function paymentsRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string } }>('/payments/:id', async (req) => {
     const ctx = requireCtx(req);
     return inTenantTx(ctx, (tx) => deletePayment(tx, ctx, req.params.id));
+  });
+  app.post('/payment-schedule', async (req) => {
+    const ctx = requireCtx(req);
+    return inTenantTx(ctx, (tx) => createSchedule(tx, ctx, req.body));
+  });
+  app.delete<{ Params: { id: string } }>('/payment-schedule/:id', async (req) => {
+    const ctx = requireCtx(req);
+    return inTenantTx(ctx, (tx) => deleteSchedule(tx, ctx, req.params.id));
   });
 }
