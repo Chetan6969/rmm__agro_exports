@@ -338,7 +338,7 @@ function InvoiceLifecycle() {
   return (
     <Panel
       title="Export invoice life cycle"
-      subtitle={`Every lot's full journey — PO, qty, amount, shipping bill, EGM, BL, dispatch, courier & payment · ${all.length} invoice(s)`}
+      subtitle={`Every export invoice's full journey — PO, qty, amount, shipping bill, EGM, BL, dispatch, courier & payment · ${all.length} invoice(s)`}
       right={
         <div className="flex items-center gap-2">
           <div className="relative">
@@ -356,7 +356,7 @@ function InvoiceLifecycle() {
       ) : q.error ? (
         <ErrorBox error={q.error} />
       ) : !rows.length ? (
-        <p className="py-6 text-center text-[12.5px] text-slate-400">{all.length ? 'No invoices match your search.' : 'No shipments/lots yet. Plan an order and fill its tracking in the Shipment tracker.'}</p>
+        <p className="py-6 text-center text-[12.5px] text-slate-400">{all.length ? 'No invoices match your search.' : 'No commercial invoices yet. Once export invoices are made they appear here with their full journey.'}</p>
       ) : (
         <div className="max-h-[70vh] overflow-auto rounded border border-slate-100">
           <table className="w-full text-[12px] whitespace-nowrap">
