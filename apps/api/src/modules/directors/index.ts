@@ -46,22 +46,47 @@ async function dashboard(ccy: MisCurrency) {
     const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
     const one = async (q: ReturnType<typeof sql>) => (await rows(q))[0] ?? {};
 
-    // Per-invoice pending + due date. Due = manual override, else BL date + the order's payment tenor.
+    // Receivables broken into pieces by WHEN the money is expected. Each invoice's pending is split
+    // across its expected-payment schedule (payment_schedule); receipts pay the earliest installments
+    // first (FIFO). Any pending not covered by the schedule — and every invoice with no schedule —
+    // falls back to one piece at the manual due date, else BL date + the order's payment tenor.
     const recvCte = sql`
-      with recv as (
-        select ci.id,
-               (ci.invoice_total - coalesce(pp.paid, 0)) as pending_native,
-               ((ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx}) as pending_rpt,
+      with pay as (
+        select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1
+      ),
+      sched as (
+        select ps.commercial_invoice_id as id, ps.due_date, ps.amount::numeric as amount,
+               sum(ps.amount) over (partition by ps.commercial_invoice_id order by ps.due_date, ps.id
+                                    rows between unbounded preceding and current row) as cum
+          from payment_schedule ps where ps.deleted_at is null
+      ),
+      base as (
+        select ci.id, ci.invoice_total::numeric as total, coalesce(pp.paid, 0)::numeric as paid,
                coalesce(
                  ci.payment_due_date,
                  case when ci.bl_date is not null
                       then (ci.bl_date + make_interval(days => coalesce(pi.lc_tenor_days, 0)))::date end
-               ) as due_date
+               ) as fallback_due
           from commercial_invoices ci
           left join proforma_invoices pi on pi.id = ci.proforma_invoice_id
-          left join (select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1) pp
-                 on pp.commercial_invoice_id = ci.id
+          left join pay pp on pp.commercial_invoice_id = ci.id
          where ci.deleted_at is null and ci.status <> 'CANCELLED'
+      ),
+      sched_sum as (select id, sum(amount) as ssum from sched group by 1),
+      recv_items as (
+        -- one piece per scheduled installment (its still-unpaid portion, FIFO against receipts)
+        select s.id, s.due_date,
+               greatest(0, least(s.cum, b.total) - greatest(s.cum - s.amount, b.paid)) as pending_native
+          from sched s join base b on b.id = s.id
+        union all
+        -- remainder not covered by the schedule (and all no-schedule invoices) at the fallback due date
+        select b.id, b.fallback_due as due_date,
+               (b.total - b.paid) - greatest(0, least(coalesce(ss.ssum, 0), b.total) - b.paid) as pending_native
+          from base b left join sched_sum ss on ss.id = b.id
+      ),
+      recv as (
+        select id, due_date, pending_native, (pending_native * ${ciFx}) as pending_rpt
+          from recv_items where pending_native > 0.005
       )`;
 
     // Receivables split into time buckets by due date.
@@ -451,20 +476,20 @@ async function lifecycle() {
              coalesce(cur.code, '') as currency,
              coalesce(pol.name, nullif(ci.port_of_loading_id_text, ''), s.origin) as origin,
              coalesce(ci.final_destination, pod.name, nullif(ci.port_of_discharge_id_text, ''), dc.name, s.destination) as destination,
-             to_char(s.factory_dispatch_date, 'YYYY-MM-DD') as factory_dispatch_date,
+             to_char(coalesce(ci.factory_dispatch_date, s.factory_dispatch_date), 'YYYY-MM-DD') as factory_dispatch_date,
              coalesce(ci.shipping_bill_number, s.sb_number) as sb_number,
              to_char(coalesce(ci.shipping_bill_date, s.sb_date), 'YYYY-MM-DD') as sb_date,
              coalesce(ci.vessel_flight_name, s.vessel) as vessel,
              to_char(s.etd, 'YYYY-MM-DD') as etd,
-             s.egm_no,
-             to_char(s.egm_date, 'YYYY-MM-DD') as egm_date,
-             s.gateway_egm,
+             coalesce(ci.egm_number, s.egm_no) as egm_no,
+             to_char(coalesce(ci.egm_date, s.egm_date), 'YYYY-MM-DD') as egm_date,
+             coalesce(ci.gateway_egm, s.gateway_egm) as gateway_egm,
              coalesce(ci.bl_number, s.bl_number) as bl_number,
              to_char(coalesce(ci.bl_date, s.bl_date), 'YYYY-MM-DD') as bl_date,
              coalesce(s.bl_status, '') as bl_status,
-             to_char(s.leo_date, 'YYYY-MM-DD') as leo_date,
-             to_char(s.doc_dispatch_date, 'YYYY-MM-DD') as doc_dispatch_date,
-             s.dhl_details,
+             to_char(coalesce(ci.leo_date, s.leo_date), 'YYYY-MM-DD') as leo_date,
+             to_char(coalesce(ci.doc_dispatch_date, s.doc_dispatch_date), 'YYYY-MM-DD') as doc_dispatch_date,
+             coalesce(ci.dhl_details, s.dhl_details) as dhl_details,
              coalesce(pp.paid, 0)::text as received,
              to_char(pp.last_paid, 'YYYY-MM-DD') as received_date
         from commercial_invoices ci
