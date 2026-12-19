@@ -432,50 +432,59 @@ async function analytics(ccy: MisCurrency) {
  */
 async function lifecycle() {
   return crossCompany(async (tx) => {
+    // One row per EXPORT INVOICE (commercial invoice). Every column is pulled from where the data
+    // actually lives — the invoice itself for invoice no / PO / qty / amount / shipping bill / BL /
+    // port of loading (origin) / port of discharge (destination) / vessel; the matching shipment
+    // lot for the fields only it carries (ETD, LEO, EGM, gateway EGM, factory & document dispatch,
+    // courier); payments for money received. Each falls back to the shipment when the invoice is blank.
     const rows = (await tx.execute(sql`
-      select s.id,
-             s.lot_no,
-             s.market,
-             s.status,
-             s.invoice_number,
-             s.quantity_mt::text as quantity_mt,
-             s.container_count,
-             s.invoice_amount::text as invoice_amount,
-             s.sb_number,
-             to_char(s.sb_date, 'YYYY-MM-DD') as sb_date,
-             s.origin,
-             s.destination,
+      select ci.id,
+             ci.status,
+             ci.document_number as invoice_number,
+             to_char(ci.document_date, 'YYYY-MM-DD') as invoice_date,
+             coalesce(comp.name, '-') as company,
+             coalesce(ci.buyer_po_ref, pi.buyer_po_ref) as buyer_po_ref,
+             coalesce(cust.name, nullif(ci.buyer_id_text, ''), '-') as buyer,
+             ci.total_quantity_mt::text as quantity_mt,
+             coalesce(ci.no_of_containers, s.container_count) as container_count,
+             ci.invoice_total::text as invoice_amount,
+             coalesce(cur.code, '') as currency,
+             coalesce(pol.name, nullif(ci.port_of_loading_id_text, ''), s.origin) as origin,
+             coalesce(ci.final_destination, pod.name, nullif(ci.port_of_discharge_id_text, ''), dc.name, s.destination) as destination,
              to_char(s.factory_dispatch_date, 'YYYY-MM-DD') as factory_dispatch_date,
-             s.vessel,
+             coalesce(ci.shipping_bill_number, s.sb_number) as sb_number,
+             to_char(coalesce(ci.shipping_bill_date, s.sb_date), 'YYYY-MM-DD') as sb_date,
+             coalesce(ci.vessel_flight_name, s.vessel) as vessel,
              to_char(s.etd, 'YYYY-MM-DD') as etd,
-             to_char(s.eta, 'YYYY-MM-DD') as eta,
              s.egm_no,
              to_char(s.egm_date, 'YYYY-MM-DD') as egm_date,
              s.gateway_egm,
-             s.bl_number,
-             to_char(s.bl_date, 'YYYY-MM-DD') as bl_date,
-             s.bl_status,
+             coalesce(ci.bl_number, s.bl_number) as bl_number,
+             to_char(coalesce(ci.bl_date, s.bl_date), 'YYYY-MM-DD') as bl_date,
+             coalesce(s.bl_status, '') as bl_status,
              to_char(s.leo_date, 'YYYY-MM-DD') as leo_date,
              to_char(s.doc_dispatch_date, 'YYYY-MM-DD') as doc_dispatch_date,
              s.dhl_details,
-             pi.document_number as order_number,
-             pi.buyer_po_ref,
-             coalesce(co.name, '-') as company,
-             coalesce(cust.name, nullif(pi.buyer_id_text, ''), '-') as buyer,
-             coalesce(cur.code, '') as currency,
              coalesce(pp.paid, 0)::text as received,
              to_char(pp.last_paid, 'YYYY-MM-DD') as received_date
-        from shipments s
-        join proforma_invoices pi on pi.id = s.proforma_invoice_id
-        left join companies co on co.id = s.company_id
-        left join customers cust on cust.id = pi.buyer_id
-        left join commercial_invoices ci on ci.id = s.commercial_invoice_id
+        from commercial_invoices ci
+        left join companies comp on comp.id = ci.company_id
+        left join proforma_invoices pi on pi.id = ci.proforma_invoice_id
+        left join customers cust on cust.id = ci.buyer_id
         left join currencies cur on cur.id = ci.currency_id
+        left join ports pol on pol.id = ci.port_of_loading_id
+        left join ports pod on pod.id = ci.port_of_discharge_id
+        left join countries dc on dc.id = ci.destination_country_id
+        left join lateral (
+          select * from shipments s2
+           where s2.commercial_invoice_id = ci.id and s2.deleted_at is null
+           order by s2.lot_no limit 1
+        ) s on true
         left join (select commercial_invoice_id, sum(amount) as paid, max(payment_date) as last_paid
                      from payments where deleted_at is null group by 1) pp
-               on pp.commercial_invoice_id = s.commercial_invoice_id
-       where s.deleted_at is null and pi.deleted_at is null
-       order by coalesce(s.etd, s.target_ship_date, s.bl_date, '1900-01-01') desc, pi.document_number desc, s.lot_no
+               on pp.commercial_invoice_id = ci.id
+       where ci.deleted_at is null and ci.status <> 'CANCELLED'
+       order by ci.document_date desc nulls last, ci.document_number desc
        limit 1000`)) as unknown as Record<string, unknown>[];
     return { rows };
   });
