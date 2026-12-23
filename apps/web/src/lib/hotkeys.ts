@@ -91,6 +91,7 @@ export const SHORTCUTS: { section: string; items: [string, string][] }[] = [
       ['alt+c', 'Switch company'],
       ['f1', 'Show keyboard shortcuts'],
       ['mod+p', 'Print this screen (on a saved document: its PDF)'],
+      ['alt+p', 'Print the packing list (on a saved commercial invoice)'],
       ['alt+h', 'Go to home'],
       ['alt+l', 'Log out'],
     ],

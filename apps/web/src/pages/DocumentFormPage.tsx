@@ -433,6 +433,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
       'mod+s, mod+enter': () => save(),
       'alt+a': () => !readOnly && setEditing({ group: null }),
       'mod+p': () => (!isNew && can(def.module, 'print') ? openPdf('pdf') : window.print()),
+      'alt+p': () => void (!isNew && def.key === 'commercialInvoices' && can(def.module, 'print') && openPdf('packing-list.pdf')),
       esc: () => (editing ? setEditing(null) : back()),
     },
     [header, lines, terms, containers, dirty, saving, record, editing],
@@ -492,7 +493,7 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
                   Print PDF
                 </Button>
                 {def.key === 'commercialInvoices' && (
-                  <Button icon={<Package className="size-3.5" />} onClick={() => openPdf('packing-list.pdf')}>
+                  <Button icon={<Package className="size-3.5" />} onClick={() => openPdf('packing-list.pdf')} shortcut="alt+p">
                     Packing list
                   </Button>
                 )}
@@ -652,7 +653,9 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
           {def.key === 'commercialInvoices' && !isNew && <ReceiptsPanel invoiceId={id} />}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pb-6 text-[12px] text-slate-500">
-            <span className="max-sm:hidden">Enter = next field · Alt+A = add line · Ctrl+Z = undo · Ctrl+S = save · Ctrl+P = print · Ctrl+Shift+N = new</span>
+            <span className="max-sm:hidden">
+              Enter = next field · Alt+A = add line · Ctrl+Z = undo · Ctrl+S = save · Ctrl+P = print{def.key === 'commercialInvoices' ? ' · Alt+P = packing list' : ''} · Ctrl+Shift+N = new
+            </span>
             {record?.updatedAt && <span>Last changed {new Date(record.updatedAt).toLocaleString()} · v{record.version}</span>}
           </div>
         </div>
