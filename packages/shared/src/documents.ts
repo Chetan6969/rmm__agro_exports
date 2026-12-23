@@ -176,6 +176,30 @@ export function preCarriageReplaceable(current: unknown): boolean {
   return c === '' || c === 'ROAD' || c === 'RAIL' || c === 'TRAIN';
 }
 
+/**
+ * Default place of pre-receipt for a port of loading:
+ *  - Nhava Sheva (JNPT) → ICD Powerkheda (goods railed from the inland container depot);
+ *  - Mundra / Kandla → the port itself (goods trucked straight to the gateway port).
+ * Null for any other port, so nothing is forced.
+ */
+export function preReceiptForPort(portName: unknown): string | null {
+  const p = String(portName ?? '').trim().toUpperCase();
+  if (/\bNHAVA\s*SHEVA\b/.test(p) || /\bJNP[TM]?\b/.test(p)) return 'ICD Powerkheda';
+  if (/\bMUNDRA\b/.test(p)) return 'Mundra';
+  if (/\bKANDLA\b/.test(p)) return 'Kandla';
+  return null;
+}
+
+/**
+ * The port of loading may auto-fill the place of pre-receipt only while it is blank or still
+ * holds a value a port put there. A hand-picked place (e.g. ICD Mandideep for Nhava Sheva) is
+ * left alone, so the box stays the user's to edit.
+ */
+export function preReceiptReplaceable(current: unknown): boolean {
+  const c = String(current ?? '').trim();
+  return c === '' || c === 'ICD Powerkheda' || c === 'Mundra' || c === 'Kandla';
+}
+
 /** Common places of pre-receipt are listed in the box; any other place can be typed. */
 const placeOfPreReceipt: FieldDef = {
   name: 'placeOfPreReceipt',

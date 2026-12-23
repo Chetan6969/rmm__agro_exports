@@ -16,6 +16,8 @@ import {
   mul,
   preCarriageFor,
   preCarriageReplaceable,
+  preReceiptForPort,
+  preReceiptReplaceable,
   round,
   statusLabel,
   VALUE_SUMMARY_FIELDS,
@@ -291,6 +293,19 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
       // ICD → RAIL, Mundra / Kandla → ROAD; a mode typed by hand is left alone
       const mode = preCarriageFor(v);
       if (mode) setHeader((s) => (preCarriageReplaceable(s.preCarriageBy) && s.preCarriageBy !== mode ? { ...s, preCarriageBy: mode } : s));
+    }
+    if (name === 'portOfLoadingId' && def.header.some((f) => f.name === 'placeOfPreReceipt')) {
+      // Port picked → default the place of pre-receipt (Nhava Sheva → ICD Powerkheda, Mundra/Kandla → the port),
+      // then cascade pre-carriage from it. A hand-picked place (e.g. ICD Mandideep) is left alone — the box stays editable.
+      const place = preReceiptForPort(l);
+      if (place) {
+        setHeader((s) => {
+          if (!preReceiptReplaceable(s.placeOfPreReceipt) || s.placeOfPreReceipt === place) return s;
+          const mode = def.header.some((f) => f.name === 'preCarriageBy') ? preCarriageFor(place) : null;
+          const alsoMode = mode && preCarriageReplaceable(s.preCarriageBy) && s.preCarriageBy !== mode;
+          return { ...s, placeOfPreReceipt: place, ...(alsoMode ? { preCarriageBy: mode } : {}) };
+        });
+      }
     }
     if (isNew && def.parent && name === def.parent.field && v) {
       // generate against the chosen parent: reload the draft with its remaining quantities
