@@ -110,12 +110,15 @@ export async function loadPrintData(tx: Tx, ctx: RequestContext, key: string, id
   const co = masterTables.companies;
   const [company] = (await tx.select().from(co).where(eq(co.id, ctx.companyId!))) as Row[];
   const companyCountry = await nameOf(tx, 'countries', company.countryId);
-  // Exporter block shows only name + address; contacts (Tel/Email/GSTIN/IEC) live in the footer.
+  // Exporter block shows name + address + GSTIN/Email/Phone; the footer still repeats the full contacts (IEC, website) too.
   const companyLines = [
     str(company.addressLine1),
     str(company.addressLine2),
     [company.city, company.state, company.pincode].filter(Boolean).join(', '),
     companyCountry ?? '',
+    company.gstin ? `GSTIN: ${str(company.gstin)}` : '',
+    company.email ? `Email: ${str(company.email)}` : '',
+    company.phone ? `Phone: ${str(company.phone)}` : '',
   ].filter((l) => l.trim());
 
   const [logo, letterhead, footer, signature, seal] = await Promise.all(
