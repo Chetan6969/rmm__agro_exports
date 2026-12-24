@@ -13,6 +13,7 @@ import { COLORS, Kpi, money, num, Panel } from '../../components/mis';
 import { HBar, SimpleTable } from '../../components/MisPage';
 import { Button, ErrorBox, PageHeader, Spinner } from '../../components/ui';
 import { CountryBubbles, MonthlyBars3D, PieDonut, TrendBars, type GeoCountry, type GeoSeries, type TrendMonth } from './charts';
+import { DetailDrawer, type View } from './DetailDrawer';
 
 type Bucket = { bucket: string; count: number; pending_rpt?: string; qty_mt?: string; containers?: number };
 interface Dashboard {
@@ -89,6 +90,17 @@ export function DirectorsPage() {
     queryFn: () => api.get<Analytics>(`/directors/analytics?ccy=${ccy}`),
     enabled: isDirector && !!session?.activeCompany,
   });
+  // The per-invoice master list (same query the life-cycle panel uses — React Query dedupes it).
+  // Most drill-downs (KPIs, charts, by-company) are just filtered views of these rows.
+  const lc = useQuery({
+    queryKey: ['directors', 'lifecycle', session?.activeCompany?.id],
+    queryFn: () => api.get<{ rows: Record<string, unknown>[] }>('/directors/lifecycle'),
+    enabled: isDirector && !!session?.activeCompany,
+  });
+
+  // Click-to-drill drawer: a back-stack of views (list → invoice → back).
+  const [stack, setStack] = useState<View[]>([]);
+  const open = (v: View) => setStack((s) => [...s, v]);
 
   // Hard client-side guard (the API enforces it too): non-directors never see this board.
   if (!session?.user || !isDirector) {
@@ -129,6 +141,35 @@ export function DirectorsPage() {
   const countryRest = countryValue.slice(7);
   if (countryRest.length) countryTop.push({ name: `Other (${countryRest.length})`, value: countryRest.reduce((s, c) => s + c.value, 0) });
 
+  // ---- Drill-downs. Most are a filtered view of the per-invoice master rows (`lifeRows`). Each
+  //      invoice row carries invoice_amount + received, so outstanding is amount − received.
+  const lifeRows = lc.data?.rows ?? [];
+  const outstandingOf = (r: Record<string, unknown>) => num(r.invoice_amount) - num(r.received);
+  const openInvoiceList = (title: string, rows: Record<string, unknown>[], mapAmount?: (r: Record<string, unknown>) => unknown) =>
+    open({ kind: 'list', title, subtitle: `${rows.length} invoice(s)`, rowKind: 'invoices', rows: rows.map((r) => ({ id: r.id, invoice_number: r.invoice_number, company: r.company, buyer: r.buyer, quantity_mt: r.quantity_mt, amount: mapAmount ? mapAmount(r) : r.invoice_amount, currency: r.currency })) });
+  const openCountry = (country: string) => {
+    const key = country.replace(/\s*\(\d+\)\s*$/, '').trim().toLowerCase(); // strip "Other (n)"
+    if (country.toLowerCase().startsWith('other')) return;
+    openInvoiceList(country, lifeRows.filter((r) => String(r.destination ?? '').toLowerCase().includes(key)));
+  };
+  const openBuyer = (buyer: string) => openInvoiceList(buyer, lifeRows.filter((r) => String(r.buyer ?? '') === buyer));
+  // Due-list rows already carry their invoice id; classify each into a receivables bucket by its days.
+  const dueRows = (d?.receivables.dueList ?? []) as Record<string, unknown>[];
+  const dueBucketOf = (r: Record<string, unknown>) => {
+    if (r.due_date == null) return 'undated';
+    const n = Number(r.days);
+    if (n < 0) return 'overdue';
+    if (n <= 7) return 'd7';
+    if (n <= 14) return 'd14';
+    if (n <= 30) return 'd30';
+    if (n <= 90) return 'd90';
+    return 'later';
+  };
+  const openDueBucket = (key: string, label: string) =>
+    open({ kind: 'list', title: `Receivables · ${label}`, rowKind: 'invoices', rows: dueRows.filter((r) => dueBucketOf(r) === key).map((r) => ({ id: r.id, invoice_number: r.number, company: r.company, buyer: r.buyer, quantity_mt: '', amount: r.pending, currency: r.currency })) });
+  const openPipeline = (key: string, label: string) => open({ kind: 'list', title: `Pipeline · ${label}`, rowKind: 'lots', source: { type: 'pipeline', key } });
+  const openProduct = (product: string) => open({ kind: 'list', title: product, rowKind: 'invoices', source: { type: 'product', key: product } });
+
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-slate-50">
       <PageHeader
@@ -148,18 +189,19 @@ export function DirectorsPage() {
         ) : (
           <div className="space-y-4 p-4 sm:p-5">
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-              <Kpi label="Export value" value={money(invoiced, ccy)} tone="indigo" icon={<Banknote className="size-5" />} sub={`${a?.counts.invoices ?? 0} invoices billed`} />
-              <Kpi label="Received so far" value={money(received, ccy)} tone="emerald" icon={<Wallet className="size-5" />} sub={invoiced > 0 ? `${Math.round((received / invoiced) * 100)}% collected` : 'Payments recorded'} />
-              <Kpi label="Outstanding" value={money(outstanding, ccy)} tone="sky" icon={<CalendarClock className="size-5" />} sub={`${money(dueSoon, ccy)} due in 30d`} />
-              <Kpi label="Overdue" value={money(overdue, ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} />
-              <Kpi label="In pipeline" value={mt(pipeMt)} tone="violet" icon={<Ship className="size-5" />} sub={`${pipeCntr} containers to ship`} />
-              <Kpi label="Buyers" value={String(a?.counts.buyers ?? 0)} tone="teal" icon={<Users className="size-5" />} sub={`${a?.counts.orders ?? 0} open orders`} />
+              <Kpi label="Export value" value={money(invoiced, ccy)} tone="indigo" icon={<Banknote className="size-5" />} sub={`${a?.counts.invoices ?? 0} invoices billed`} onClick={() => openInvoiceList('All export invoices', lifeRows)} />
+              <Kpi label="Received so far" value={money(received, ccy)} tone="emerald" icon={<Wallet className="size-5" />} sub={invoiced > 0 ? `${Math.round((received / invoiced) * 100)}% collected` : 'Payments recorded'} onClick={() => openInvoiceList('Invoices with money received', lifeRows.filter((r) => num(r.received) > 0.005), (r) => r.received)} />
+              <Kpi label="Outstanding" value={money(outstanding, ccy)} tone="sky" icon={<CalendarClock className="size-5" />} sub={`${money(dueSoon, ccy)} due in 30d`} onClick={() => openInvoiceList('Outstanding invoices', lifeRows.filter((r) => outstandingOf(r) > 0.005), outstandingOf)} />
+              <Kpi label="Overdue" value={money(overdue, ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} onClick={() => openDueBucket('overdue', 'Overdue')} />
+              <Kpi label="In pipeline" value={mt(pipeMt)} tone="violet" icon={<Ship className="size-5" />} sub={`${pipeCntr} containers to ship`} onClick={() => openPipeline('', 'All lots to ship')} />
+              <Kpi label="Buyers" value={String(a?.counts.buyers ?? 0)} tone="teal" icon={<Users className="size-5" />} sub={`${a?.counts.orders ?? 0} open orders`} onClick={() => openInvoiceList('All invoices (by buyer)', [...lifeRows].sort((x, y) => String(x.buyer ?? '').localeCompare(String(y.buyer ?? ''))))} />
             </div>
 
             {/* Per-company split — so directors see each company without switching */}
             <Panel title="By company" subtitle={`Invoiced, received, outstanding & pipeline per company (${ccy})`}>
               <SimpleTable
                 empty="No company activity yet"
+                onRow={(r) => openInvoiceList(String(r.company), lifeRows.filter((x) => String(x.company) === String(r.company)))}
                 columns={[
                   { key: 'company', label: 'Company' },
                   { key: 'invoiced_rpt', label: `Invoiced (${ccy})`, num: true, render: (r) => money(num(r.invoiced_rpt), ccy) },
@@ -172,12 +214,23 @@ export function DirectorsPage() {
             </Panel>
 
             {/* Export invoice life cycle — the director's track sheet, every lot's full journey */}
-            <InvoiceLifecycle />
+            <InvoiceLifecycle onOpenInvoice={(r) => open({ kind: 'invoice', id: String(r.id), title: String(r.invoice_number ?? 'Invoice') })} />
 
             {/* Money at a glance: where it stands, and the 12-month flow */}
             <div className="grid gap-4 xl:grid-cols-3">
               <Panel title="Payment status" subtitle={`How the invoiced ${money(invoiced, ccy)} splits (${ccy})`}>
-                <PieDonut data={paymentStatus} ccy={ccy} colors={['#10b981', '#f59e0b', '#ef4444']} />
+                <PieDonut
+                  data={paymentStatus}
+                  ccy={ccy}
+                  colors={['#10b981', '#f59e0b', '#ef4444']}
+                  onPick={(name) =>
+                    name === 'Received'
+                      ? openInvoiceList('Invoices with money received', lifeRows.filter((r) => num(r.received) > 0.005), (r) => r.received)
+                      : name === 'Overdue'
+                        ? openDueBucket('overdue', 'Overdue')
+                        : openInvoiceList('Outstanding invoices', lifeRows.filter((r) => outstandingOf(r) > 0.005), outstandingOf)
+                  }
+                />
               </Panel>
               <Panel className="xl:col-span-2" title="12-month business flow" subtitle={`Invoiced vs received per month (${ccy})`}>
                 {an.isLoading ? <Spinner label="Loading…" /> : an.error ? <ErrorBox error={an.error} /> : <TrendBars data={a?.monthly ?? []} ccy={ccy} />}
@@ -187,13 +240,13 @@ export function DirectorsPage() {
             {/* Who & what: country, buyers, products */}
             <div className="grid gap-4 xl:grid-cols-3">
               <Panel title="Export value by country" subtitle={`Share of invoiced value (${ccy})`}>
-                {geo.isLoading ? <Spinner label="Loading…" /> : <PieDonut data={countryTop} ccy={ccy} colors={COLORS} />}
+                {geo.isLoading ? <Spinner label="Loading…" /> : <PieDonut data={countryTop} ccy={ccy} colors={COLORS} onPick={openCountry} />}
               </Panel>
               <Panel title="Top buyers" subtitle={`By invoiced value (${ccy})`}>
-                {an.isLoading ? <Spinner label="Loading…" /> : <HBar data={(a?.topBuyers ?? []).map((b) => ({ name: b.name, value: b.value }))} fmt={(v) => money(v, ccy)} height={260} width={120} />}
+                {an.isLoading ? <Spinner label="Loading…" /> : <HBar data={(a?.topBuyers ?? []).map((b) => ({ name: b.name, value: b.value }))} fmt={(v) => money(v, ccy)} height={260} width={120} onPick={openBuyer} />}
               </Panel>
               <Panel title="Goods by product" subtitle="Net weight shipped/billed (MT)">
-                {an.isLoading ? <Spinner label="Loading…" /> : <PieDonut data={(a?.byProduct ?? []).map((p) => ({ name: p.name, value: p.mt }))} ccy={ccy} unit="mt" colors={COLORS} />}
+                {an.isLoading ? <Spinner label="Loading…" /> : <PieDonut data={(a?.byProduct ?? []).map((p) => ({ name: p.name, value: p.mt }))} ccy={ccy} unit="mt" colors={COLORS} onPick={openProduct} />}
               </Panel>
             </div>
 
@@ -203,38 +256,40 @@ export function DirectorsPage() {
                 subtitle={bubbleMetric === 'money' ? `Each bubble a destination; size = pending receivable (${ccy})` : 'Each bubble a destination; size = goods still to ship (MT)'}
                 right={<Seg value={bubbleMetric} onChange={setBubbleMetric} />}
               >
-                {geo.isLoading ? <Spinner label="Loading…" /> : geo.error ? <ErrorBox error={geo.error} /> : <CountryBubbles countries={geo.data?.countries ?? []} metric={bubbleMetric} ccy={ccy} />}
+                {geo.isLoading ? <Spinner label="Loading…" /> : geo.error ? <ErrorBox error={geo.error} /> : <CountryBubbles countries={geo.data?.countries ?? []} metric={bubbleMetric} ccy={ccy} onPick={openCountry} />}
               </Panel>
               <Panel
                 title="6-month outlook — by country"
                 subtitle={barMetric === 'money' ? `Receivables coming due per month, top countries (${ccy})` : 'Goods to ship per month by target date, top countries (MT)'}
                 right={<Seg value={barMetric} onChange={setBarMetric} />}
               >
-                {geo.isLoading ? <Spinner label="Loading…" /> : geo.error ? <ErrorBox error={geo.error} /> : geo.data ? <MonthlyBars3D data={barMetric === 'money' ? geo.data.money : geo.data.goods} unit={barMetric === 'money' ? 'money' : 'mt'} ccy={ccy} /> : null}
+                {geo.isLoading ? <Spinner label="Loading…" /> : geo.error ? <ErrorBox error={geo.error} /> : geo.data ? <MonthlyBars3D data={barMetric === 'money' ? geo.data.money : geo.data.goods} unit={barMetric === 'money' ? 'money' : 'mt'} ccy={ccy} onPick={openCountry} /> : null}
               </Panel>
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
               <Panel title="Receivables by due date" subtitle={`Pending amount still to be collected (${ccy})`}>
                 <SimpleTable
+                  onRow={(r) => openDueBucket(String(r.bkey), String(r.label))}
                   columns={[
                     { key: 'label', label: 'When' },
                     { key: 'count', label: 'Invoices', num: true },
                     { key: 'amount', label: `Pending (${ccy})`, num: true, render: (r) => money(num(r.amount), ccy) },
                   ]}
-                  rows={RECV_BUCKETS.map((b) => { const x = bucketOf(d.receivables.buckets, b.key); return { label: b.label, count: x?.count ?? 0, amount: x?.pending_rpt ?? '0' }; })}
+                  rows={RECV_BUCKETS.map((b) => { const x = bucketOf(d.receivables.buckets, b.key); return { bkey: b.key, label: b.label, count: x?.count ?? 0, amount: x?.pending_rpt ?? '0' }; })}
                 />
               </Panel>
 
               <Panel title="Order pipeline" subtitle="Lots planned but not yet shipped, by target ship date">
                 <SimpleTable
+                  onRow={(r) => openPipeline(String(r.bkey), String(r.label))}
                   columns={[
                     { key: 'label', label: 'Ship window' },
                     { key: 'count', label: 'Lots', num: true },
                     { key: 'qty', label: 'MT', num: true, render: (r) => num(r.qty).toLocaleString('en-IN', { maximumFractionDigits: 2 }) },
                     { key: 'containers', label: 'Cntrs', num: true },
                   ]}
-                  rows={PIPE_BUCKETS.map((b) => { const x = bucketOf(d.pipeline, b.key); return { label: b.label, count: x?.count ?? 0, qty: x?.qty_mt ?? '0', containers: x?.containers ?? 0 }; })}
+                  rows={PIPE_BUCKETS.map((b) => { const x = bucketOf(d.pipeline, b.key); return { bkey: b.key, label: b.label, count: x?.count ?? 0, qty: x?.qty_mt ?? '0', containers: x?.containers ?? 0 }; })}
                 />
               </Panel>
             </div>
@@ -242,6 +297,7 @@ export function DirectorsPage() {
             <Panel title="Payments due & overdue" subtitle="Every open invoice due within 90 days (and all overdue), soonest first">
               <SimpleTable
                 empty="Nothing due in this window"
+                onRow={(r) => r.id && open({ kind: 'invoice', id: String(r.id), title: String(r.number ?? 'Invoice') })}
                 columns={[
                   { key: 'company', label: 'Company' },
                   { key: 'number', label: 'Invoice' },
@@ -258,6 +314,7 @@ export function DirectorsPage() {
             <Panel title="Orders received — not yet actioned" subtitle={`Confirmed orders with no invoice made and no packaging ordered · ${d.unactioned.total.count} orders · ${money(num(d.unactioned.total.value_rpt), ccy)} · ${num(d.unactioned.total.qty_mt).toLocaleString('en-IN', { maximumFractionDigits: 2 })} MT`}>
               <SimpleTable
                 empty="Every confirmed order has an invoice or packaging ordered"
+                onRow={(r) => r.id && open({ kind: 'order', id: String(r.id), title: String(r.number ?? 'Order') })}
                 columns={[
                   { key: 'company', label: 'Company' },
                   { key: 'number', label: 'Order' },
@@ -274,6 +331,7 @@ export function DirectorsPage() {
           </div>
         )}
       </div>
+      <DetailDrawer stack={stack} onClose={() => setStack([])} onBack={() => setStack((s) => s.slice(0, -1))} onOpen={open} />
     </div>
   );
 }
@@ -310,7 +368,7 @@ const LC_COLS: { key: string; label: string; numeric?: boolean; get: (r: LcRow) 
 ];
 
 /** Full export-invoice journey, one row per lot: searchable, horizontally scrollable, CSV-exportable. */
-function InvoiceLifecycle() {
+function InvoiceLifecycle({ onOpenInvoice }: { onOpenInvoice: (row: LcRow) => void }) {
   const { session } = useSession();
   const [search, setSearch] = useState('');
   const q = useQuery({
@@ -371,7 +429,7 @@ function InvoiceLifecycle() {
             </thead>
             <tbody>
               {rows.map((r, i) => (
-                <tr key={String(r.id ?? i)} className="border-t border-slate-100 hover:bg-slate-50">
+                <tr key={String(r.id ?? i)} onClick={() => r.id && onOpenInvoice(r)} className={`border-t border-slate-100 hover:bg-slate-50 ${r.id ? 'cursor-pointer' : ''}`}>
                   {LC_COLS.map((c) => (
                     <td key={c.key} className={`px-2.5 py-1.5 ${c.numeric ? 'tabular-nums' : ''}`}>
                       {c.get(r)}

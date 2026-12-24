@@ -42,6 +42,7 @@ export function Kpi({
   tone,
   trend,
   to,
+  onClick,
 }: {
   label: string;
   value: string;
@@ -51,6 +52,8 @@ export function Kpi({
   trend?: number | null;
   /** When set, the tile becomes a link to this route. */
   to?: string;
+  /** When set (and no `to`), the tile becomes a button that opens a drill-down. */
+  onClick?: () => void;
 }) {
   const body = (
     <div className="flex items-start justify-between">
@@ -73,6 +76,12 @@ export function Kpi({
   );
   const cls = 'relative block overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm';
   if (to) return <Link to={to} className={`${cls} transition hover:border-brand-300 hover:shadow-md`}>{body}</Link>;
+  if (onClick)
+    return (
+      <button type="button" onClick={onClick} className={`${cls} w-full cursor-pointer text-left transition hover:border-brand-300 hover:shadow-md`}>
+        {body}
+      </button>
+    );
   return <div className={cls}>{body}</div>;
 }
 

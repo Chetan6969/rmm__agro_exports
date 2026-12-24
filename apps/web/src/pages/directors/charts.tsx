@@ -78,7 +78,7 @@ function pack(radii: number[]): Placed[] {
   return placed;
 }
 
-export function CountryBubbles({ countries, metric, ccy }: { countries: GeoCountry[]; metric: 'money' | 'goods'; ccy: 'USD' | 'INR' }) {
+export function CountryBubbles({ countries, metric, ccy, onPick }: { countries: GeoCountry[]; metric: 'money' | 'goods'; ccy: 'USD' | 'INR'; onPick?: (country: string) => void }) {
   const W = 640;
   const H = 460;
   const laidOut = useMemo(() => {
@@ -118,7 +118,7 @@ export function CountryBubbles({ countries, metric, ccy }: { countries: GeoCount
         const big = r > 30;
         const mid = r > 20;
         return (
-          <g key={c.country}>
+          <g key={c.country} onClick={onPick ? () => onPick(c.country) : undefined} style={onPick ? { cursor: 'pointer' } : undefined}>
             <circle cx={x} cy={y + 1.5} r={r} fill="#000" opacity={0.14} />
             <circle cx={x} cy={y} r={r} fill={`url(#dir-sph-${i % COLORS.length})`} stroke={shade(colorAt(i), -0.3)} strokeWidth={0.5} />
             <title>{`${c.country} · ${money(c.pending_rpt, ccy)} due · ${compact(c.qty_mt)} MT to ship`}</title>
@@ -141,7 +141,7 @@ export function CountryBubbles({ countries, metric, ccy }: { countries: GeoCount
 
 // ---------------------------------------------------------------- 3D bars
 
-export function MonthlyBars3D({ data, unit, ccy }: { data: GeoSeries; unit: 'money' | 'mt'; ccy: 'USD' | 'INR' }) {
+export function MonthlyBars3D({ data, unit, ccy, onPick }: { data: GeoSeries; unit: 'money' | 'mt'; ccy: 'USD' | 'INR'; onPick?: (country: string) => void }) {
   const series = useMemo(() => [...data.series, ...(data.hasOther ? ['Other'] : [])], [data]);
   const rows = data.months;
   const max = Math.max(1, ...rows.flatMap((m) => [...m.values, data.hasOther ? m.other : 0]));
@@ -193,8 +193,9 @@ export function MonthlyBars3D({ data, unit, ccy }: { data: GeoSeries; unit: 'mon
                 if (h <= 0) return null;
                 const top = baseY - h;
                 const c = colorAt(si);
+                const pickable = onPick && series[si] !== 'Other';
                 return (
-                  <g key={si}>
+                  <g key={si} onClick={pickable ? () => onPick!(series[si]) : undefined} style={pickable ? { cursor: 'pointer' } : undefined}>
                     <title>{`${m.label} · ${series[si]} · ${fmt(v)}`}</title>
                     {/* side face */}
                     <polygon points={`${x + bw},${baseY} ${x + bw + depth},${baseY - depth} ${x + bw + depth},${top - depth} ${x + bw},${top}`} fill={shade(c, -0.28)} />
@@ -265,7 +266,7 @@ export function TrendBars({ data, ccy }: { data: TrendMonth[]; ccy: 'USD' | 'INR
 }
 
 /** Donut/pie with a legend and optional custom slice colours (e.g. semantic green/amber/red). */
-export function PieDonut({ data, ccy, unit = 'money', colors }: { data: { name: string; value: number }[]; ccy: 'USD' | 'INR'; unit?: 'money' | 'mt'; colors?: string[] }) {
+export function PieDonut({ data, ccy, unit = 'money', colors, onPick }: { data: { name: string; value: number }[]; ccy: 'USD' | 'INR'; unit?: 'money' | 'mt'; colors?: string[]; onPick?: (name: string) => void }) {
   const clean = data.filter((d) => d.value > 0);
   if (!clean.length) return <NoData label="Nothing to show yet" />;
   const pal = colors ?? COLORS;
@@ -273,7 +274,7 @@ export function PieDonut({ data, ccy, unit = 'money', colors }: { data: { name: 
   return (
     <ResponsiveContainer width="100%" height={260}>
       <PieChart>
-        <Pie data={clean} dataKey="value" nameKey="name" innerRadius={58} outerRadius={92} paddingAngle={2} stroke="#fff" strokeWidth={1.5}>
+        <Pie data={clean} dataKey="value" nameKey="name" innerRadius={58} outerRadius={92} paddingAngle={2} stroke="#fff" strokeWidth={1.5} onClick={onPick ? (d: { name?: string }) => d?.name && onPick(d.name) : undefined} style={onPick ? { cursor: 'pointer' } : undefined}>
           {clean.map((_, i) => (
             <Cell key={i} fill={pal[i % pal.length]} />
           ))}

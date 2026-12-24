@@ -118,7 +118,8 @@ async function dashboard(ccy: MisCurrency) {
 
     // The actual overdue / soon-due invoices (list), for action.
     const dueList = await rows(sql`${recvCte}
-      select ci.document_number as number,
+      select ci.id as id,
+             ci.document_number as number,
              coalesce(co.name, '-') as company,
              to_char(r.due_date, 'YYYY-MM-DD') as due_date,
              (r.due_date - current_date)::int as days,
@@ -161,7 +162,8 @@ async function dashboard(ccy: MisCurrency) {
     const hasInvoice = sql`exists (select 1 from commercial_invoices ci where ci.proforma_invoice_id = pi.id
                    and ci.deleted_at is null and ci.status <> 'CANCELLED')`;
     const unactioned = await rows(sql`
-      select pi.document_number as number,
+      select pi.id as id,
+             pi.document_number as number,
              coalesce(co.name, '-') as company,
              to_char(pi.document_date, 'YYYY-MM-DD') as date,
              coalesce(cust.name, pi.buyer_id_text, '-') as buyer,
@@ -517,6 +519,165 @@ async function lifecycle() {
   });
 }
 
+/** Full detail of one export invoice: header, product lines, expected schedule and money received. */
+async function invoiceDetail(id: string) {
+  return crossCompany(async (tx) => {
+    const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
+    const [header] = await rows(sql`
+      select ci.id,
+             ci.document_number as invoice_number,
+             to_char(ci.document_date, 'YYYY-MM-DD') as invoice_date,
+             ci.status,
+             coalesce(comp.name, '-') as company,
+             coalesce(ci.buyer_po_ref, pi.buyer_po_ref) as buyer_po_ref,
+             coalesce(cust.name, nullif(ci.buyer_id_text, ''), '-') as buyer,
+             coalesce(cur.code, '') as currency,
+             ci.invoice_total::text as invoice_amount,
+             ci.total_quantity_mt::text as quantity_mt,
+             coalesce(ci.no_of_containers, s.container_count) as container_count,
+             ci.lc_number,
+             to_char(ci.lc_date, 'YYYY-MM-DD') as lc_date,
+             to_char(ci.payment_due_date, 'YYYY-MM-DD') as payment_due_date,
+             ci.bl_number,
+             to_char(ci.bl_date, 'YYYY-MM-DD') as bl_date,
+             coalesce(pol.name, nullif(ci.port_of_loading_id_text, ''), s.origin) as origin,
+             coalesce(ci.final_destination, pod.name, nullif(ci.port_of_discharge_id_text, ''), dc.name, s.destination) as destination,
+             coalesce(ci.vessel_flight_name, s.vessel) as vessel,
+             coalesce(ci.shipping_bill_number, s.sb_number) as sb_number,
+             to_char(coalesce(ci.shipping_bill_date, s.sb_date), 'YYYY-MM-DD') as sb_date,
+             coalesce(ci.egm_number, s.egm_no) as egm_no,
+             to_char(coalesce(ci.leo_date, s.leo_date), 'YYYY-MM-DD') as leo_date,
+             to_char(coalesce(ci.factory_dispatch_date, s.factory_dispatch_date), 'YYYY-MM-DD') as factory_dispatch_date,
+             to_char(coalesce(ci.doc_dispatch_date, s.doc_dispatch_date), 'YYYY-MM-DD') as doc_dispatch_date,
+             coalesce(ci.dhl_details, s.dhl_details) as dhl_details
+        from commercial_invoices ci
+        left join companies comp on comp.id = ci.company_id
+        left join proforma_invoices pi on pi.id = ci.proforma_invoice_id
+        left join customers cust on cust.id = ci.buyer_id
+        left join currencies cur on cur.id = ci.currency_id
+        left join ports pol on pol.id = ci.port_of_loading_id
+        left join ports pod on pod.id = ci.port_of_discharge_id
+        left join countries dc on dc.id = ci.destination_country_id
+        left join lateral (
+          select * from shipments s2 where s2.commercial_invoice_id = ci.id and s2.deleted_at is null order by s2.lot_no limit 1
+        ) s on true
+       where ci.id = ${id} and ci.deleted_at is null
+       limit 1`);
+    if (!header) throw badRequest('Invoice not found', 'It may have been deleted.');
+    const lines = await rows(sql`
+      select coalesce(p.name, nullif(cl.brand, ''), '-') as product,
+             nullif(cl.brand, '') as brand,
+             nullif(cl.packing_text, '') as packing,
+             nullif(cl.hs_code, '') as hs_code,
+             cl.quantity_mt::text as quantity_mt,
+             cl.rate_per_mt::text as rate_per_mt,
+             cl.amount::text as amount
+        from commercial_invoice_lines cl
+        left join products p on p.id = cl.product_id
+       where cl.document_id = ${id}
+       order by cl.position`);
+    const schedule = await rows(sql`
+      select to_char(due_date, 'YYYY-MM-DD') as due_date, amount::text as amount, note
+        from payment_schedule where commercial_invoice_id = ${id} and deleted_at is null order by due_date`);
+    const payments = await rows(sql`
+      select to_char(payment_date, 'YYYY-MM-DD') as date, amount::text as amount, mode, reference, note
+        from payments where commercial_invoice_id = ${id} and deleted_at is null order by payment_date`);
+    return { header, lines, schedule, payments };
+  });
+}
+
+/** Full detail of one order (proforma invoice): header and its product lines. */
+async function orderDetail(id: string) {
+  return crossCompany(async (tx) => {
+    const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
+    const [header] = await rows(sql`
+      select pi.id,
+             pi.document_number as number,
+             to_char(pi.document_date, 'YYYY-MM-DD') as date,
+             pi.status,
+             coalesce(comp.name, '-') as company,
+             pi.buyer_po_ref,
+             coalesce(cust.name, nullif(pi.buyer_id_text, ''), '-') as buyer,
+             coalesce(cur.code, '') as currency,
+             pi.grand_total::text as value,
+             pi.total_quantity_mt::text as quantity_mt
+        from proforma_invoices pi
+        left join companies comp on comp.id = pi.company_id
+        left join customers cust on cust.id = pi.buyer_id
+        left join currencies cur on cur.id = pi.currency_id
+       where pi.id = ${id} and pi.deleted_at is null
+       limit 1`);
+    if (!header) throw badRequest('Order not found', 'It may have been deleted.');
+    const lines = await rows(sql`
+      select coalesce(p.name, nullif(ol.brand, ''), '-') as product,
+             nullif(ol.packing_text, '') as packing,
+             ol.quantity_mt::text as quantity_mt,
+             ol.rate_per_mt::text as rate_per_mt,
+             ol.amount::text as amount
+        from proforma_invoice_lines ol
+        left join products p on p.id = ol.product_id
+       where ol.document_id = ${id}
+       order by ol.position`);
+    return { header, lines };
+  });
+}
+
+/**
+ * Drill-down lists that can't be derived from data the board already holds: the shipment pipeline
+ * (planned/in-progress lots) and the invoices that contain a given product.
+ */
+async function drill(type: string, key: string) {
+  return crossCompany(async (tx) => {
+    const rows = async (q: ReturnType<typeof sql>) => (await tx.execute(q)) as unknown as Record<string, unknown>[];
+    if (type === 'product') {
+      const list = await rows(sql`
+        select ci.id,
+               ci.document_number as invoice_number,
+               coalesce(comp.name, '-') as company,
+               coalesce(cust.name, nullif(ci.buyer_id_text, ''), '-') as buyer,
+               coalesce(cur.code, '') as currency,
+               sum(cl.quantity_mt)::text as quantity_mt,
+               sum(cl.amount)::text as amount
+          from commercial_invoice_lines cl
+          join commercial_invoices ci on ci.id = cl.document_id and ci.deleted_at is null and ci.status <> 'CANCELLED'
+          left join products p on p.id = cl.product_id
+          left join companies comp on comp.id = ci.company_id
+          left join customers cust on cust.id = ci.buyer_id
+          left join currencies cur on cur.id = ci.currency_id
+         where coalesce(p.name, nullif(cl.brand, ''), '-') = ${key}
+         group by ci.id, ci.document_number, comp.name, cust.name, ci.buyer_id_text, cur.code
+         order by ci.document_number desc
+         limit 500`);
+      return { kind: 'invoices' as const, rows: list };
+    }
+    // pipeline (optionally one bucket): planned / in-progress lots not yet shipped
+    const bucketWhere =
+      key === 'overdue' ? sql`and s.target_ship_date < current_date`
+      : key === 'm1' ? sql`and s.target_ship_date >= current_date and s.target_ship_date <= current_date + 30`
+      : key === 'm2' ? sql`and s.target_ship_date > current_date + 30 and s.target_ship_date <= current_date + 60`
+      : key === 'm3' ? sql`and s.target_ship_date > current_date + 60 and s.target_ship_date <= current_date + 90`
+      : key === 'later' ? sql`and s.target_ship_date > current_date + 90`
+      : key === 'undated' ? sql`and s.target_ship_date is null`
+      : sql``;
+    const list = await rows(sql`
+      select s.id,
+             coalesce(co.name, '-') as company,
+             s.lot_no,
+             to_char(s.target_ship_date, 'YYYY-MM-DD') as target_ship_date,
+             s.quantity_mt::text as quantity_mt,
+             s.container_count,
+             s.status,
+             coalesce(ci.document_number, '-') as invoice_number
+        from shipments s
+        left join companies co on co.id = s.company_id
+        left join commercial_invoices ci on ci.id = s.commercial_invoice_id
+       where s.status in ('PLANNED', 'IN_PROGRESS') ${bucketWhere}
+       order by s.target_ship_date asc nulls last
+       limit 500`);
+    return { kind: 'lots' as const, rows: list };
+  });
+}
+
 async function listMembers() {
   return db()
     .select({ userId: directors.userId, username: users.username, fullName: users.fullName, addedAt: directors.createdAt })
@@ -544,6 +705,24 @@ export async function directorsRoutes(app: FastifyInstance) {
   app.get('/directors/lifecycle', async (req) => {
     requireDirector(requireCtx(req));
     return lifecycle();
+  });
+
+  app.get('/directors/invoice/:id', async (req) => {
+    requireDirector(requireCtx(req));
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    return invoiceDetail(id);
+  });
+
+  app.get('/directors/order/:id', async (req) => {
+    requireDirector(requireCtx(req));
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    return orderDetail(id);
+  });
+
+  app.get('/directors/drill', async (req) => {
+    requireDirector(requireCtx(req));
+    const { type, key } = z.object({ type: z.enum(['pipeline', 'product']), key: z.string().default('') }).parse(req.query);
+    return drill(type, key);
   });
 
   app.get('/directors/members', async (req) => {
