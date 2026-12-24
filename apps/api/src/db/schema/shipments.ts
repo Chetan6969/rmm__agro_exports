@@ -73,8 +73,15 @@ export const shipmentCharges = pgTable(
       .references((): AnyPgColumn => shipments.id, { onDelete: 'cascade' }),
     chargeHeadId: uuid('charge_head_id'),
     label: text('label').notNull(),
+    /** Cost category snapshot (from the charge head) — Packaging | Logistics | Port | Finance | Risk | Other. */
+    category: text('category'),
     qty: numeric('qty', { precision: 14, scale: 3 }).notNull().default('1'),
     rate: numeric('rate', { precision: 15, scale: 2 }).notNull().default('0'),
+    /** Planned estimate = qty × rate. */
+    plannedAmount: numeric('planned_amount', { precision: 15, scale: 2 }).notNull().default('0'),
+    /** Actual amount once the real bill is in (null = not billed yet). */
+    actualAmount: numeric('actual_amount', { precision: 15, scale: 2 }),
+    /** Effective cost = actual if known, else planned. Kept so existing reads (e.g. Logistics MIS) stay correct. */
     amount: numeric('amount', { precision: 15, scale: 2 }).notNull().default('0'),
     position: integer('position').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

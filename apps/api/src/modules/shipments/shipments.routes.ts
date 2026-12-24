@@ -24,8 +24,11 @@ const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 const chargeSchema = z.object({
   chargeHeadId: z.uuid().nullable().optional(),
   label: z.string().trim().min(1).max(128),
+  category: z.string().max(32).nullable().optional(),
   qty: z.string().refine((v) => isDecimal(v), 'Enter a valid quantity'),
   rate: z.string().refine((v) => isDecimal(v), 'Enter a valid rate'),
+  /** Real billed amount once known; blank = not billed yet (then the planned estimate stands). */
+  actualAmount: z.string().refine((v) => v === '' || isDecimal(v), 'Enter a valid amount').nullable().optional(),
 });
 const shipmentSchema = z.object({
   proformaInvoiceId: z.uuid(),
@@ -79,7 +82,14 @@ async function listForPi(tx: Tx, piId: string): Promise<Row[]> {
   const pipelines = await lotPipelines(tx, rows);
   return rows.map((r) => {
     const cs = charges.get(r.id as string) ?? [];
-    return { ...r, charges: cs, chargeTotal: add(cs.map((c) => str(c.amount)), 2), pipeline: pipelines.get(r.id as string) };
+    return {
+      ...r,
+      charges: cs,
+      chargeTotal: add(cs.map((c) => str(c.amount)), 2),
+      plannedTotal: add(cs.map((c) => str(c.plannedAmount)), 2),
+      actualTotal: add(cs.filter((c) => c.actualAmount != null).map((c) => str(c.actualAmount)), 2),
+      pipeline: pipelines.get(r.id as string),
+    };
   });
 }
 
@@ -102,7 +112,14 @@ export async function getShipment(tx: Tx, ctx: RequestContext, id: string) {
   if (!row) throw notFound('Shipment not found');
   const charges = (await chargesOf(tx, [id])).get(id) ?? [];
   const pipeline = (await lotPipelines(tx, [row])).get(id);
-  return { ...row, charges, chargeTotal: add(charges.map((c) => str(c.amount)), 2), pipeline };
+  return {
+    ...row,
+    charges,
+    chargeTotal: add(charges.map((c) => str(c.amount)), 2),
+    plannedTotal: add(charges.map((c) => str(c.plannedAmount)), 2),
+    actualTotal: add(charges.filter((c) => c.actualAmount != null).map((c) => str(c.actualAmount)), 2),
+    pipeline,
+  };
 }
 
 /**
@@ -160,7 +177,24 @@ async function writeCharges(tx: Tx, companyId: string, shipmentId: string, charg
   await tx.delete(shipmentCharges).where(eq(shipmentCharges.shipmentId, shipmentId));
   if (charges.length) {
     await tx.insert(shipmentCharges).values(
-      charges.map((c, i) => ({ companyId, shipmentId, chargeHeadId: c.chargeHeadId ?? null, label: c.label, qty: c.qty, rate: c.rate, amount: round(mul(c.qty, c.rate, 2), 2), position: i + 1 })),
+      charges.map((c, i) => {
+        const planned = round(mul(c.qty, c.rate, 2), 2);
+        const hasActual = c.actualAmount != null && String(c.actualAmount).trim() !== '';
+        const actual = hasActual ? round(c.actualAmount as string, 2) : null;
+        return {
+          companyId,
+          shipmentId,
+          chargeHeadId: c.chargeHeadId ?? null,
+          label: c.label,
+          category: c.category ?? null,
+          qty: c.qty,
+          rate: c.rate,
+          plannedAmount: planned,
+          actualAmount: actual,
+          amount: actual ?? planned, // effective cost
+          position: i + 1,
+        };
+      }),
     );
   }
 }

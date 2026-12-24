@@ -600,6 +600,7 @@ export const ENTITY_LIST = [
     fields: [
       { name: 'code', label: 'Code', type: 'text', unique: true, upper: true, list: true, search: true },
       { name: 'name', label: 'Name', type: 'text', required: true, list: true, search: true, span: 2, help: 'e.g. Ocean freight, CHA charges, Transport, Inspection' },
+      { name: 'category', label: 'Category', type: 'select', required: true, options: ['Packaging', 'Logistics', 'Port', 'Finance', 'Risk', 'Other'], default: 'Other', list: true, help: 'Groups costs on the MIS & Directors dashboards' },
       { name: 'unit', label: 'Basis', type: 'select', required: true, options: ['Per 20ft container', 'Per MT', 'Per shipment', 'Lumpsum'], default: 'Per 20ft container', list: true },
       { name: 'defaultAmount', label: 'Default rate', type: 'decimal', precision: 15, scale: 2, default: 0, list: true },
       active,
