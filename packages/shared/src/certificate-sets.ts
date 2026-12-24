@@ -260,7 +260,7 @@ export interface CertSectionState {
   date?: string | null;
   /** Wording changed for this set (blank = the standard wording). */
   body?: string | null;
-  /** Print the signature on this certificate (default true; set false to leave it unsigned). */
+  /** Print the signature on this certificate (default false — unsigned; set true to print the signature & seal). */
   signature?: boolean;
 }
 

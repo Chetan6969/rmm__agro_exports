@@ -204,6 +204,17 @@ export function CertificateSetPage() {
     setFields((f) => ({ ...f, [k]: v }));
     setDirty(true);
   };
+  /** One date for the whole set: set the shared date AND drop any per-page overrides, so the date
+   *  typed on any certificate shows on every certificate. */
+  const setDate_allPages = (v: string) => {
+    setSetDate(v);
+    setSections((s) => {
+      const n: Record<string, CertSectionState> = {};
+      for (const [k, val] of Object.entries(s)) n[k] = val?.date ? { ...val, date: null } : val;
+      return n;
+    });
+    setDirty(true);
+  };
   const resetField = (k: string) => {
     setFields((f) => {
       const n = { ...f };
@@ -284,7 +295,7 @@ export function CertificateSetPage() {
           <>
             <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600">
               Dated
-              <input type="date" disabled={!canEdit} className="field-input w-40" value={setDate} onChange={(e) => (setSetDate(e.target.value), setDirty(true))} />
+              <input type="date" disabled={!canEdit} className="field-input w-40" value={setDate} onChange={(e) => setDate_allPages(e.target.value)} title="One date for every certificate in this set" />
             </label>
             {canEdit && (
               <Button icon={<Save className="size-3.5" />} loading={saving} onClick={() => void save()} shortcut="mod+s">
@@ -337,13 +348,13 @@ export function CertificateSetPage() {
             </h2>
             <Badge>{sec.title}</Badge>
             <span className="ml-auto flex items-center gap-2">
-              <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600" title="Untick to leave the signature (and seal) off this certificate">
-                <input type="checkbox" disabled={!canEdit} checked={st.signature !== false} onChange={(e) => setState(sec.key, { signature: e.target.checked })} className="size-4 accent-emerald-600" aria-label="Print the signature on this certificate" />
+              <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600" title="Tick to print the signature (and seal) on this certificate — off by default">
+                <input type="checkbox" disabled={!canEdit} checked={st.signature === true} onChange={(e) => setState(sec.key, { signature: e.target.checked })} className="size-4 accent-emerald-600" aria-label="Print the signature on this certificate" />
                 Signature
               </label>
-              <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600">
-                Page date
-                <input type="date" disabled={!canEdit} className="field-input w-40" value={st.date ?? ''} onChange={(e) => setState(sec.key, { date: e.target.value || null })} title="Blank = the set's date" />
+              <label className="flex items-center gap-1.5 text-[12.5px] text-slate-600" title="One date for every certificate in this set — change it here and it applies to all">
+                Date (all pages)
+                <input type="date" disabled={!canEdit} className="field-input w-40" value={setDate} onChange={(e) => setDate_allPages(e.target.value)} />
               </label>
               {sec.output === 'word' ? (
                 <Button icon={<FileText className="size-3.5" />} onClick={() => void downloadWord(wordKind(sec.key))}>

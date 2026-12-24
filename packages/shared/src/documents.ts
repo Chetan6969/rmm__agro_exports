@@ -410,6 +410,7 @@ export const DOC_LIST: DocDef[] = [
       { name: 'invoiceStage', label: 'Invoice stage', type: 'select', options: ['DRAFT', 'FINAL'], default: 'DRAFT', list: true, help: 'Draft prints a "DRAFT" mark; set to Final when the invoice is final' },
       status(['ISSUED', 'NEGOTIATED', 'PAID', CANCELLED], 'ISSUED'),
       { name: 'invoiceType', label: 'Invoice type', type: 'select', options: ['WHITE', 'CUSTOM'], default: 'WHITE', list: true },
+      { name: 'showSignature', label: 'Print signature & stamp', type: 'boolean', default: true, help: 'Untick to print this invoice without the signature & stamp' },
       { name: 'productionOrderId', label: 'Generated against production order', type: 'doc', ref: 'productionOrders', list: true, help: 'Leave blank to continue without an order' },
       { name: 'orderRefText', label: 'Custom order reference', type: 'text', maxLength: 128, help: 'Use when the order is not in the system; printed in place of the linked order' },
       { name: 'proformaInvoiceId', label: 'Proforma invoice', type: 'doc', ref: 'proformaInvoices', help: 'Leave blank to continue without a PI' },
@@ -504,7 +505,6 @@ export const DOC_LIST: DocDef[] = [
       { name: 'showFob', label: 'Print FOB value', type: 'boolean', default: true },
       { name: 'discountAmount', label: 'Discount', type: 'decimal', precision: 15, scale: 2, default: 0, section: 'Discount', help: 'Deducted from the FOB value; printed above the invoice total' },
       { name: 'bankAccountId', label: 'Bank account for remittance', type: 'ref', ref: 'bankAccounts', span: 2, section: 'Bank & print' },
-      { name: 'showSignature', label: 'Print signature & stamp', type: 'boolean', default: true },
     ],
     lines: [...productLine(true), ...productionFlags, ...lineExtras],
     totals: [

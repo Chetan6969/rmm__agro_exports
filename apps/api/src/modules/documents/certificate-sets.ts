@@ -635,7 +635,7 @@ async function setPdf(tx: Tx, ctx: RequestContext, set: Row, only?: string) {
       else if (s.layout === 'annexure') annexure(w, { ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date });
       else billOfExchange(w, { ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, body);
     };
-    return { title: s.title, build, signature: st.signature !== false };
+    return { title: s.title, build, signature: st.signature === true };
   });
   // certificates print the company logo, never a full-width letterhead (like the invoice)
   src.data.images = { ...src.data.images, letterhead: null };
@@ -671,11 +671,11 @@ async function setWord(tx: Tx, ctx: RequestContext, set: Row, kind: 'annexure' |
   if (kind === 'annexure') {
     const st = sectionState(states, 'annexure_1');
     // the Annexure is content only — no company letterhead, logo or footer (header = null)
-    const body = await annexureDocx({ ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date }, company, st.signature === false ? null : sig, null);
+    const body = await annexureDocx({ ...values, ann_date: st.date ? dmyDash(st.date) : values.ann_date }, company, st.signature === true ? sig : null, null);
     return { filename: `Annexure_1_${safe}.docx`, body };
   }
   const st = sectionState(states, 'bill_of_exchange');
-  const body = await billOfExchangeDocx({ ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, company, st.signature === false ? null : sig, header);
+  const body = await billOfExchangeDocx({ ...values, boe_date: st.date ? dmyDash(st.date) : values.boe_date }, company, st.signature === true ? sig : null, header);
   return { filename: `Bill_of_exchange_${safe}.docx`, body };
 }
 
