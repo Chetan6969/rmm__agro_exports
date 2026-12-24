@@ -85,7 +85,6 @@ async function dashboard(ccy: MisCurrency) {
           from base b left join sched_sum ss on ss.id = b.id
       ),
       recv as (
-        -- join back to the invoice so ${ciFx} can resolve ci.currency_id / exchange_rate / document_date
         select ri.id, ri.due_date, ri.pending_native, (ri.pending_native * ${ciFx}) as pending_rpt
           from recv_items ri
           join commercial_invoices ci on ci.id = ri.id
