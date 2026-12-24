@@ -5,7 +5,7 @@
  * default, so they never see this screen or its data.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Banknote, CalendarClock, Download, Package, Search, Ship, Users, Wallet } from 'lucide-react';
+import { AlertTriangle, Banknote, CalendarClock, Coins, Download, Package, Search, Ship, TrendingUp, Users, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -27,6 +27,7 @@ interface Dashboard {
   pipeline: Bucket[];
   unactioned: { total: { count: number; value_rpt: string; qty_mt: string }; orders: Record<string, unknown>[] };
   byCompany: { company: string; invoiced_rpt: number; received_rpt: number; outstanding_rpt: number; pipeline_mt: number }[];
+  costs: { total_rpt: string; byCategory: { name: string; value: number }[] };
 }
 interface Member { userId: string; username: string; fullName: string; addedAt: string }
 interface Geo { currency: 'USD' | 'INR'; countries: GeoCountry[]; money: GeoSeries; goods: GeoSeries }
@@ -130,6 +131,9 @@ export function DirectorsPage() {
   const pipeCntr = (d?.pipeline ?? []).reduce((s, b) => s + (b.containers ?? 0), 0);
   const a = an.data;
   const mt = (v: number) => `${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })} MT`;
+  const totalCost = num(d?.costs?.total_rpt);
+  const netMargin = invoiced - totalCost;
+  const costByCategory = (d?.costs?.byCategory ?? []).map((c) => ({ name: c.name, value: c.value }));
   const paymentStatus = [
     { name: 'Received', value: received },
     { name: 'Outstanding', value: Math.max(0, outstanding - overdue) },
@@ -188,13 +192,15 @@ export function DirectorsPage() {
           q.error ? <div className="p-6"><ErrorBox error={q.error} /></div> : <Spinner label="Loading…" />
         ) : (
           <div className="space-y-4 p-4 sm:p-5">
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-4">
               <Kpi label="Export value" value={money(invoiced, ccy)} tone="indigo" icon={<Banknote className="size-5" />} sub={`${a?.counts.invoices ?? 0} invoices billed`} onClick={() => openInvoiceList('All export invoices', lifeRows)} />
               <Kpi label="Received so far" value={money(received, ccy)} tone="emerald" icon={<Wallet className="size-5" />} sub={invoiced > 0 ? `${Math.round((received / invoiced) * 100)}% collected` : 'Payments recorded'} onClick={() => openInvoiceList('Invoices with money received', lifeRows.filter((r) => num(r.received) > 0.005), (r) => r.received)} />
               <Kpi label="Outstanding" value={money(outstanding, ccy)} tone="sky" icon={<CalendarClock className="size-5" />} sub={`${money(dueSoon, ccy)} due in 30d`} onClick={() => openInvoiceList('Outstanding invoices', lifeRows.filter((r) => outstandingOf(r) > 0.005), outstandingOf)} />
               <Kpi label="Overdue" value={money(overdue, ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} onClick={() => openDueBucket('overdue', 'Overdue')} />
               <Kpi label="In pipeline" value={mt(pipeMt)} tone="violet" icon={<Ship className="size-5" />} sub={`${pipeCntr} containers to ship`} onClick={() => openPipeline('', 'All lots to ship')} />
               <Kpi label="Buyers" value={String(a?.counts.buyers ?? 0)} tone="teal" icon={<Users className="size-5" />} sub={`${a?.counts.orders ?? 0} open orders`} onClick={() => openInvoiceList('All invoices (by buyer)', [...lifeRows].sort((x, y) => String(x.buyer ?? '').localeCompare(String(y.buyer ?? ''))))} />
+              <Kpi label="Shipment costs" value={money(totalCost, ccy)} tone="amber" icon={<Coins className="size-5" />} sub="Packaging, freight, port, risk & more" />
+              <Kpi label="Net margin" value={money(netMargin, ccy)} tone={netMargin >= 0 ? 'emerald' : 'rose'} icon={<TrendingUp className="size-5" />} sub={invoiced > 0 ? `${Math.round((netMargin / invoiced) * 100)}% of invoiced · sale − costs` : 'Invoiced − costs'} />
             </div>
 
             {/* Per-company split — so directors see each company without switching */}
@@ -234,6 +240,29 @@ export function DirectorsPage() {
               </Panel>
               <Panel className="xl:col-span-2" title="12-month business flow" subtitle={`Invoiced vs received per month (${ccy})`}>
                 {an.isLoading ? <Spinner label="Loading…" /> : an.error ? <ErrorBox error={an.error} /> : <TrendBars data={a?.monthly ?? []} ccy={ccy} />}
+              </Panel>
+            </div>
+
+            {/* Costs & margin — shipment-side costs recorded on each lot */}
+            <div className="grid gap-4 xl:grid-cols-3">
+              <Panel title="Cost by category" subtitle={`Where the ${money(totalCost, ccy)} of shipment costs goes (${ccy})`}>
+                {costByCategory.length ? (
+                  <PieDonut data={costByCategory} ccy={ccy} colors={COLORS} />
+                ) : (
+                  <p className="py-12 text-center text-[13px] text-slate-400">No costs recorded yet. Add charges on each lot (Planning → open an order → a lot), with a planned rate and the actual bill.</p>
+                )}
+              </Panel>
+              <Panel className="xl:col-span-2" title="Sale vs cost vs margin" subtitle={`Everything invoiced, minus shipment-side costs (${ccy}) · goods/procurement cost not included`}>
+                <HBar
+                  data={[
+                    { name: 'Invoiced', value: invoiced },
+                    { name: 'Shipment costs', value: totalCost },
+                    { name: 'Net margin', value: Math.max(0, netMargin) },
+                  ]}
+                  fmt={(v) => money(v, ccy)}
+                  height={200}
+                  width={120}
+                />
               </Panel>
             </div>
 

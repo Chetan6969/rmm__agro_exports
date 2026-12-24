@@ -17,7 +17,7 @@ import { directors, users } from '../../db/schema/index.js';
 import { requireCtx, requireDirector } from '../../core/context.js';
 import { badRequest } from '../../core/errors.js';
 import { ensureUsdHistory } from '../exchange-rates.js';
-import { fx, type MisCurrency } from '../mis/filter.js';
+import { fx, fxFromInr, type MisCurrency } from '../mis/filter.js';
 
 const ccyOf = (q: Record<string, unknown>): MisCurrency => (String(q?.ccy ?? '').toUpperCase() === 'INR' ? 'INR' : 'USD');
 
@@ -207,12 +207,26 @@ async function dashboard(ccy: MisCurrency) {
       .filter((r) => r.invoiced_rpt > 0.5 || r.received_rpt > 0.5 || r.pipeline_mt > 0.001)
       .sort((a, b) => b.invoiced_rpt - a.invoiced_rpt);
 
+    // Shipment-side costs (recorded in ₹ on each lot), by category, in the reporting currency.
+    // Net margin = everything invoiced − these costs (sale side only — goods/procurement cost is not here).
+    const costFx = fxFromInr(sql`coalesce(s.target_ship_date, pi.document_date)`, ccy);
+    const costByCat = (await rows(sql`
+      select coalesce(nullif(sc.category, ''), 'Other') as category,
+             coalesce(sum(sc.amount * ${costFx}), 0)::float8 as amount
+        from shipment_charges sc
+        join shipments s on s.id = sc.shipment_id and s.deleted_at is null and s.status <> 'CANCELLED'
+        join proforma_invoices pi on pi.id = s.proforma_invoice_id
+       group by 1 having coalesce(sum(sc.amount * ${costFx}), 0) > 0.005 order by 2 desc`))
+      .map((r) => ({ name: String(r.category), value: Math.round(Number(r.amount) * 100) / 100 }));
+    const totalCost = Math.round(costByCat.reduce((t, r) => t + r.value, 0) * 100) / 100;
+
     return {
       currency: ccy,
       receivables: { buckets, invoiced_rpt: money.invoiced_rpt, received_rpt: received.received_rpt, dueList },
       pipeline,
       unactioned: { total: unactionedTotal, orders: unactioned },
       byCompany,
+      costs: { total_rpt: String(totalCost), byCategory: costByCat },
     };
   });
 }
@@ -533,6 +547,7 @@ async function invoiceDetail(id: string) {
              coalesce(cust.name, nullif(ci.buyer_id_text, ''), '-') as buyer,
              coalesce(cur.code, '') as currency,
              ci.invoice_total::text as invoice_amount,
+             (ci.invoice_total * ci.exchange_rate)::text as value_inr,
              ci.total_quantity_mt::text as quantity_mt,
              coalesce(ci.no_of_containers, s.container_count) as container_count,
              ci.lc_number,
@@ -582,7 +597,17 @@ async function invoiceDetail(id: string) {
     const payments = await rows(sql`
       select to_char(payment_date, 'YYYY-MM-DD') as date, amount::text as amount, mode, reference, note
         from payments where commercial_invoice_id = ${id} and deleted_at is null order by payment_date`);
-    return { header, lines, schedule, payments };
+    // Shipment-side costs booked on this invoice's lot(s), in ₹ (as recorded).
+    const costLines = await rows(sql`
+      select coalesce(nullif(sc.category, ''), 'Other') as category, sc.label,
+             sc.planned_amount::text as planned, sc.actual_amount::text as actual, sc.amount::text as amount
+        from shipment_charges sc
+        join shipments s on s.id = sc.shipment_id and s.deleted_at is null
+       where s.commercial_invoice_id = ${id}
+       order by sc.category, sc.position`);
+    const costTotalInr = costLines.reduce((t, c) => t + Number(c.amount ?? 0), 0);
+    const costs = { lines: costLines, total_inr: String(Math.round(costTotalInr * 100) / 100), value_inr: String(header.value_inr ?? '') };
+    return { header, lines, schedule, payments, costs };
   });
 }
 

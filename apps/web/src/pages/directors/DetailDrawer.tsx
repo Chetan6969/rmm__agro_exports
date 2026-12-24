@@ -66,6 +66,7 @@ interface InvoiceData {
   lines: Record<string, unknown>[];
   schedule: Record<string, unknown>[];
   payments: Record<string, unknown>[];
+  costs: { lines: Record<string, unknown>[]; total_inr: string; value_inr: string };
 }
 
 function InvoiceDetail({ id }: { id: string }) {
@@ -130,6 +131,31 @@ function InvoiceDetail({ id }: { id: string }) {
           />
         </Section>
       </div>
+
+      <Section title="Shipment costs & margin">
+        <MiniTable
+          head={['Charge', 'Planned (₹)', 'Actual (₹)']}
+          empty="No costs recorded on this invoice's lot yet"
+          rows={d.costs.lines.map((c) => [
+            <span>{txt(c.label)}{c.category ? <span className="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[10px] text-slate-500">{txt(c.category)}</span> : null}</span>,
+            amt(c.planned),
+            c.actual == null || String(c.actual).trim() === '' ? '—' : amt(c.actual),
+          ])}
+        />
+        {(() => {
+          const value = num(d.costs.value_inr);
+          const cost = num(d.costs.total_inr);
+          const margin = value - cost;
+          return (
+            <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+              <div className="rounded border border-slate-100 p-2"><div className="text-[10.5px] text-slate-400 uppercase">Value (₹)</div><div className="text-[13px] font-semibold text-slate-800">{amt(value)}</div></div>
+              <div className="rounded border border-slate-100 p-2"><div className="text-[10.5px] text-slate-400 uppercase">Cost (₹)</div><div className="text-[13px] font-semibold text-amber-700">{amt(cost)}</div></div>
+              <div className="rounded border border-slate-100 p-2"><div className="text-[10.5px] text-slate-400 uppercase">Margin (₹)</div><div className={`text-[13px] font-semibold ${margin >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>{amt(margin)}</div></div>
+            </div>
+          );
+        })()}
+        <p className="mt-1 text-[11px] text-slate-400">Costs are shown in ₹ as recorded on the lot; value is this invoice converted to ₹. Goods/procurement cost is not included.</p>
+      </Section>
     </div>
   );
 }
