@@ -13,8 +13,8 @@ import { api } from '../lib/api';
 import { showError } from '../lib/notify';
 import { useSession } from '../lib/session';
 
-interface ChargeHead { id: string; code: string; name: string; unit: string; defaultAmount: string }
-interface Charge { chargeHeadId: string | null; label: string; qty: string; rate: string }
+interface ChargeHead { id: string; code: string; name: string; unit: string; defaultAmount: string; category?: string | null }
+interface Charge { chargeHeadId: string | null; label: string; category?: string | null; qty: string; rate: string; actualAmount?: string | null }
 type Pipeline = PipelineView;
 interface Lot {
   id?: string;
@@ -40,7 +40,9 @@ interface Plan {
 }
 
 const num = (v: unknown) => Number(v ?? 0);
+/** Planned estimate for a charge line = qty × rate. */
 const amt = (c: Charge) => round(mul(c.qty || '0', c.rate || '0', 2), 2);
+const hasActual = (c: Charge) => c.actualAmount != null && String(c.actualAmount).trim() !== '';
 
 export function OrderPlanningPage() {
   const { piId = '' } = useParams();
@@ -128,13 +130,14 @@ export function OrderPlanningPage() {
 function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onDone, onCancel }: { lot: Lot; heads: ChargeHead[]; currency: string; piId: string; readOnly: boolean; canDelete?: boolean; isDraft?: boolean; onDone: () => void; onCancel?: () => void }) {
   const [s, setS] = useState<Lot>(() => ({ ...lot, charges: lot.charges.map((c) => ({ ...c })) }));
   const [busy, setBusy] = useState(false);
-  const chargeTotal = add(s.charges.map(amt), 2);
+  const plannedTotal = add(s.charges.map(amt), 2);
+  const actualTotal = add(s.charges.filter(hasActual).map((c) => round(c.actualAmount as string, 2)), 2);
 
   const addCharge = (headId: string) => {
     const h = heads.find((x) => x.id === headId);
     if (!h) return;
     const qty = h.unit === 'Per 20ft container' ? String(s.containerCount || 1) : h.unit === 'Per MT' ? round(s.quantityMt || '0', 3) : '1';
-    setS((v) => ({ ...v, charges: [...v.charges, { chargeHeadId: h.id, label: h.name, qty, rate: round(h.defaultAmount, 2) }] }));
+    setS((v) => ({ ...v, charges: [...v.charges, { chargeHeadId: h.id, label: h.name, category: h.category ?? null, qty, rate: round(h.defaultAmount, 2), actualAmount: null }] }));
   };
   const setCharge = (i: number, patch: Partial<Charge>) => setS((v) => ({ ...v, charges: v.charges.map((c, j) => (j === i ? { ...c, ...patch } : c)) }));
 
@@ -173,7 +176,7 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
         <span className="flex size-7 items-center justify-center rounded-md bg-indigo-50 text-[12px] font-semibold text-indigo-700"><Package className="size-3.5" /></span>
         <h3 className="text-[13px] font-semibold text-slate-800">Lot {s.lotNo}</h3>
         <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${s.market === 'EU' ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700'}`}>{s.market === 'EU' ? 'EU' : 'Gulf'}</span>
-        <span className="ml-auto text-[12px] text-slate-400">Charges {currency} {formatAmount(chargeTotal)}</span>
+        <span className="ml-auto text-[12px] text-slate-400">Cost {currency} {formatAmount(actualTotal !== '0' && actualTotal !== '0.00' ? actualTotal : plannedTotal)}{actualTotal !== '0' && actualTotal !== '0.00' ? ' actual' : ' planned'}</span>
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <L label="Market"><select className={field} disabled={readOnly} value={s.market} onChange={(e) => setS((v) => ({ ...v, market: e.target.value as 'GULF' | 'EU' }))}><option value="GULF">Gulf</option><option value="EU">EU</option></select></L>
@@ -196,21 +199,42 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
         </div>
         {s.charges.length > 0 ? (
           <table className="w-full text-[12.5px]">
-            <thead><tr className="text-left text-[11px] tracking-wide text-slate-400 uppercase"><th className="py-1 pr-2">Charge</th><th className="py-1 pr-2 text-right">Qty</th><th className="py-1 pr-2 text-right">Rate</th><th className="py-1 pr-2 text-right">Amount</th><th className="w-7" /></tr></thead>
+            <thead><tr className="text-left text-[11px] tracking-wide text-slate-400 uppercase"><th className="py-1 pr-2">Charge</th><th className="py-1 pr-2 text-right">Qty</th><th className="py-1 pr-2 text-right">Rate</th><th className="py-1 pr-2 text-right">Planned</th><th className="py-1 pr-2 text-right">Actual</th><th className="w-7" /></tr></thead>
             <tbody>
-              {s.charges.map((c, i) => (
-                <tr key={i} className="border-t border-slate-50">
-                  <td className="py-1 pr-2"><input className="field-input" disabled={readOnly} value={c.label} onChange={(e) => setCharge(i, { label: e.target.value })} /></td>
-                  <td className="py-1 pr-2"><input className="field-input w-20 text-right tabular-nums" inputMode="decimal" disabled={readOnly} value={c.qty} onChange={(e) => setCharge(i, { qty: e.target.value })} /></td>
-                  <td className="py-1 pr-2"><input className="field-input w-24 text-right tabular-nums" inputMode="decimal" disabled={readOnly} value={c.rate} onChange={(e) => setCharge(i, { rate: e.target.value })} /></td>
-                  <td className="py-1 pr-2 text-right font-medium tabular-nums text-slate-800">{formatAmount(amt(c))}</td>
-                  <td className="py-1 text-right">{!readOnly && <button type="button" aria-label="Remove charge" onClick={() => setS((v) => ({ ...v, charges: v.charges.filter((_, j) => j !== i) }))} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600"><Trash2 className="size-3.5" /></button>}</td>
-                </tr>
-              ))}
+              {s.charges.map((c, i) => {
+                const planned = amt(c);
+                const variance = hasActual(c) ? sub(round(c.actualAmount as string, 2), planned, 2) : null;
+                return (
+                  <tr key={i} className="border-t border-slate-50 align-top">
+                    <td className="py-1 pr-2">
+                      <input className="field-input" disabled={readOnly} value={c.label} onChange={(e) => setCharge(i, { label: e.target.value })} />
+                      {c.category && <span className="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{c.category}</span>}
+                    </td>
+                    <td className="py-1 pr-2"><input className="field-input w-16 text-right tabular-nums" inputMode="decimal" disabled={readOnly} value={c.qty} onChange={(e) => setCharge(i, { qty: e.target.value })} /></td>
+                    <td className="py-1 pr-2"><input className="field-input w-20 text-right tabular-nums" inputMode="decimal" disabled={readOnly} value={c.rate} onChange={(e) => setCharge(i, { rate: e.target.value })} /></td>
+                    <td className="py-1 pr-2 text-right font-medium tabular-nums text-slate-700">{formatAmount(planned)}</td>
+                    <td className="py-1 pr-2">
+                      <input className="field-input w-24 text-right tabular-nums" inputMode="decimal" disabled={readOnly} placeholder={formatAmount(planned)} value={c.actualAmount ?? ''} onChange={(e) => setCharge(i, { actualAmount: e.target.value })} aria-label="Actual amount" />
+                      {variance != null && Number(variance) !== 0 && (
+                        <span className={`mt-0.5 block text-right text-[10.5px] font-medium ${Number(variance) > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>{Number(variance) > 0 ? '+' : ''}{formatAmount(variance)} vs planned</span>
+                      )}
+                    </td>
+                    <td className="py-1 text-right">{!readOnly && <button type="button" aria-label="Remove charge" onClick={() => setS((v) => ({ ...v, charges: v.charges.filter((_, j) => j !== i) }))} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600"><Trash2 className="size-3.5" /></button>}</td>
+                  </tr>
+                );
+              })}
             </tbody>
+            <tfoot>
+              <tr className="border-t border-slate-200 text-[12px] font-semibold text-slate-700">
+                <td className="py-1.5 pr-2" colSpan={3}>Total · {currency}</td>
+                <td className="py-1.5 pr-2 text-right tabular-nums">{formatAmount(plannedTotal)}</td>
+                <td className="py-1.5 pr-2 text-right tabular-nums">{actualTotal === '0' || actualTotal === '0.00' ? <span className="text-slate-400">—</span> : formatAmount(actualTotal)}</td>
+                <td />
+              </tr>
+            </tfoot>
           </table>
         ) : (
-          <p className="text-[12px] text-slate-400">No charges yet. Pick from the rate-card above.</p>
+          <p className="text-[12px] text-slate-400">No charges yet. Pick from the rate-card above. Enter the planned rate now; fill the <span className="font-medium">Actual</span> once the real bill comes.</p>
         )}
       </div>
 
