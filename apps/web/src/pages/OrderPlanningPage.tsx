@@ -186,7 +186,7 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
         <span className="flex size-7 items-center justify-center rounded-md bg-indigo-50 text-[12px] font-semibold text-indigo-700"><Package className="size-3.5" /></span>
         <h3 className="text-[13px] font-semibold text-slate-800">Lot {s.lotNo}</h3>
         <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${s.market === 'EU' ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700'}`}>{s.market === 'EU' ? 'EU' : 'Gulf'}</span>
-        <span className="ml-auto text-[12px] text-slate-400">Cost {currency} {formatAmount(actualTotal !== '0' && actualTotal !== '0.00' ? actualTotal : plannedTotal)}{actualTotal !== '0' && actualTotal !== '0.00' ? ' actual' : ' planned'}</span>
+        <span className="ml-auto text-[12px] text-slate-400">Cost ₹ {formatAmount(actualTotal !== '0' && actualTotal !== '0.00' ? actualTotal : plannedTotal)}{actualTotal !== '0' && actualTotal !== '0.00' ? ' actual' : ' planned'}</span>
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <L label="Market"><select className={field} disabled={readOnly} value={s.market} onChange={(e) => setS((v) => ({ ...v, market: e.target.value as 'GULF' | 'EU' }))}><option value="GULF">Gulf</option><option value="EU">EU</option></select></L>
@@ -246,7 +246,7 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
             </tbody>
             <tfoot>
               <tr className="border-t border-slate-200 text-[12px] font-semibold text-slate-700">
-                <td className="py-1.5 pr-2" colSpan={3}>Total · {currency}</td>
+                <td className="py-1.5 pr-2" colSpan={3}>Total · ₹</td>
                 <td className="py-1.5 pr-2 text-right tabular-nums">{formatAmount(plannedTotal)}</td>
                 <td className="py-1.5 pr-2 text-right tabular-nums">{actualTotal === '0' || actualTotal === '0.00' ? <span className="text-slate-400">—</span> : formatAmount(actualTotal)}</td>
                 <td />

@@ -49,6 +49,7 @@ import { ProformaReportsPage } from './pages/ProformaReportsPage';
 import { ReportExportPage } from './pages/reports/ReportExportPage';
 import { RecycleBinPage } from './pages/RecycleBinPage';
 import { ShipmentsPage } from './pages/ShipmentsPage';
+import { ExpensesPage } from './pages/expenses/ExpensesPage';
 
 const NotFound = () => <div className="p-6 text-slate-500">Page not found. Press Ctrl+K to find a screen.</div>;
 
@@ -71,6 +72,7 @@ const router = createBrowserRouter([
       { path: '/directors/interest', element: <InterestPage /> },
       { path: '/reports', element: <ReportExportPage /> },
       { path: '/shipments', element: <ShipmentsPage /> },
+      { path: '/expenses', element: <ExpensesPage /> },
       // Planning: Buyer POs · Orders (→ lots → lot) · Invoice documents · Shipment tracker
       { path: '/planning/orders', element: <OrderListPage /> },
       { path: '/planning/orders/:id', element: <OrderFilePage /> },

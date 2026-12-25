@@ -30,6 +30,7 @@ import { paymentsRoutes } from './modules/payments/payments.routes.js';
 import { recycleBinRoutes } from './modules/recycle-bin.js';
 import { reportsRoutes } from './modules/reports/reports.routes.js';
 import { pipelineRoutes } from './modules/shipments/pipeline.js';
+import { expensesRoutes } from './modules/expenses/expenses.routes.js';
 import { shipmentsRoutes } from './modules/shipments/shipments.routes.js';
 import { rolesRoutes } from './modules/roles.routes.js';
 import { sharingRoutes } from './modules/sharing.routes.js';
@@ -95,6 +96,7 @@ export async function buildApp(opts: FastifyServerOptions = {}) {
       await api.register(certificateSetRoutes);
       await api.register(paymentsRoutes);
       await api.register(shipmentsRoutes);
+      await api.register(expensesRoutes);
       await api.register(pipelineRoutes);
       await api.register(freightRoutes);
       await api.register(intakeRoutes);

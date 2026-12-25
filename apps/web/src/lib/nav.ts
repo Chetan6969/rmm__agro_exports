@@ -1,6 +1,7 @@
 import { DOC_LIST, ENTITY_LIST, MENU_ORDER, type Action, type EntityDef } from '@rmm/shared';
 import {
   Banknote,
+  Wallet,
   BarChart3,
   Boxes,
   Building2,
@@ -105,6 +106,7 @@ export const NAV: NavItem[] = [
   })),
   { id: 'cert-sets', label: 'Certificate sets', path: '/certificate-sets', group: 'Sales', perm: ['sales.certificates', 'view'], keywords: 'certificates beneficiary certificate shipment advice email transmission weight annexure bill of exchange one pdf 12', icon: FileCheck2 },
   { id: 'shipments', label: 'Shipments', path: '/shipments', group: 'Sales', perm: ['sales.shipments', 'view'], keywords: 'lots order planning shipment charges gulf eu staging stage board checkpoints overdue', icon: Ship },
+  { id: 'expenses', label: 'Expenses', path: '/expenses', group: 'Sales', perm: ['sales.expenses', 'view'], keywords: 'expenses charges costing cost bill bills vendor cha transport freight thc packaging bank gst shipment lot invoice po tentative cost per mt', icon: Wallet },
   { id: 'pi-reports', label: 'PI reports', path: '/reports/proforma', group: 'Sales', perm: ['sales.proformaInvoices', 'view'], keywords: 'proforma analysis field usage terms', icon: BarChart3 },
   // Buying side, apart from sales: what we order from suppliers and the bills they send
   { id: 'purchase-orders', label: 'Purchase orders', path: '/purchase-orders', group: PURCHASE, perm: ['sales.vendorPos', 'view'], keywords: 'purchase order supplier vendor miller packaging bags jute tags strips seals paddy rice buy', icon: ShoppingCart },
