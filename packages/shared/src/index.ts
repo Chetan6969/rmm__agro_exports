@@ -13,3 +13,4 @@ export * from './po-extras.js';
 export * from './containers.js';
 export * from './packing.js';
 export * from './certificate-sets.js';
+export * from './treasury.js';

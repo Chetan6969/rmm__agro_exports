@@ -7,3 +7,4 @@ export * from './freight.js';
 export * from './intake.js';
 export * from './certificate-sets.js';
 export * from './directors.js';
+export * from './treasury.js';

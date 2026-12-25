@@ -72,6 +72,21 @@ export function sub(a: DecimalInput, b: DecimalInput, scale = 2): string {
   return add([a, text(-y.units, y.scale)], scale);
 }
 
+/** a ÷ b rounded half-up to `scale` decimals. Throws on division by zero. */
+export function div(a: DecimalInput, b: DecimalInput, scale = 2): string {
+  const x = parse(a);
+  const y = parse(b);
+  if (y.units === 0n) throw new Error('Division by zero');
+  // (x.units / 10^x.scale) ÷ (y.units / 10^y.scale), expressed in units of 10^-scale
+  let num = x.units * 10n ** BigInt(y.scale + scale);
+  let den = y.units * 10n ** BigInt(x.scale);
+  const neg = num < 0n !== den < 0n;
+  if (num < 0n) num = -num;
+  if (den < 0n) den = -den;
+  const q = (num * 2n + den) / (den * 2n);
+  return text(neg ? -q : q, scale);
+}
+
 /** -1, 0 or 1. */
 export function cmp(a: DecimalInput, b: DecimalInput): number {
   const x = parse(a);
