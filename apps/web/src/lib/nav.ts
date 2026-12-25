@@ -31,6 +31,7 @@ import {
   type LucideIcon,
   Package,
   PackageCheck,
+  Percent,
   Receipt,
   ScrollText,
   Share2,
@@ -84,6 +85,8 @@ export const NAV: NavItem[] = [
   { id: 'mis-reports', label: 'Custom reports', path: '/mis/reports', group: 'MIS', perm: ['mis.dashboard', 'view'], keywords: 'report export csv dataset builder', icon: FileBarChart2 },
   // Hidden Directors board — only users on the directors allowlist (session.isDirector) ever see this.
   { id: 'directors', label: 'Directors board', path: '/directors', group: DIRECTORS, director: true, keywords: 'directors confidential private payments receivable due overdue upcoming pipeline collection money mis board', icon: Landmark },
+  { id: 'directors-hedging', label: 'Dollar hedging', path: '/directors/hedging', group: DIRECTORS, director: true, keywords: 'dollar hedging hedge forward contract option collar future pcfc usd inr currency exposure cover mtm mark to market maturity rollover', icon: ShieldCheck },
+  { id: 'directors-interest', label: 'Export interest', path: '/directors/interest', group: DIRECTORS, director: true, keywords: 'interest usance overdue late payment bill discounting negotiation packing credit pcfc epc subvention interest equalisation', icon: Percent },
   // Report exports: its own section — filtered datasets across every company, downloaded as Excel / PDF.
   { id: 'report-exports', label: 'Report exports', path: '/reports', group: 'Reports', perm: ['reports.export', 'view'], keywords: 'export excel pdf report invoices all companies company download spreadsheet print professional', icon: FileDown },
   // Planning (sections follow the order of this list: MIS, Planning, Sales, ...): orders, documents in, shipments tracked

@@ -19,6 +19,7 @@ import { badRequest } from '../../core/errors.js';
 import { ensureUsdHistory } from '../exchange-rates.js';
 import { fx, fxFromInr, type MisCurrency } from '../mis/filter.js';
 import { hedgingRoutes } from './hedging.js';
+import { interestRoutes } from './interest.js';
 import { crossCompany, dispatchedSql, orderOfInvoiceSql, receivablesCte } from './sql.js';
 
 export const ccyOf = (q: Record<string, unknown>): MisCurrency => (String(q?.ccy ?? '').toUpperCase() === 'INR' ? 'INR' : 'USD');
@@ -693,8 +694,9 @@ async function listMembers() {
 }
 
 export async function directorsRoutes(app: FastifyInstance) {
-  // Directors → Dollar hedging (its own page; same directors-only gate)
+  // Directors → Dollar hedging and Export interest (their own pages; same directors-only gate)
   await hedgingRoutes(app);
+  await interestRoutes(app);
 
   app.get('/directors/dashboard', async (req) => {
     requireDirector(requireCtx(req));
