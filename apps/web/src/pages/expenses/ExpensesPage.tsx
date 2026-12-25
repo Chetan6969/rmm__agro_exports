@@ -27,6 +27,7 @@ export function ExpensesPage() {
   const companyId = session?.activeCompany?.id;
   const tab = params.get('tab') === 'list' ? 'list' : 'tree';
   const focusLot = params.get('lot');
+  const focusInvoice = params.get('invoice');
   const [search, setSearch] = useState('');
   const [form, setForm] = useState<{ target?: ChargeTarget; charge?: ChargeView } | null>(null);
   const [detail, setDetail] = useState<ChargeView | null>(null);
@@ -105,7 +106,7 @@ export function ExpensesPage() {
             </div>
 
             {tab === 'tree' ? (
-              <CostTreeView tree={tree} search={search} focusLotId={focusLot} onAdd={canCreate ? (t) => setForm({ target: t }) : undefined} onOpenCharge={setDetail} />
+              <CostTreeView tree={tree} search={search} focusLotId={focusLot} focusInvoiceId={focusInvoice} onAdd={canCreate ? (t) => setForm({ target: t }) : undefined} onOpenCharge={setDetail} />
             ) : (
               <ChargeListTab heads={headsQ.data} onAdd={canCreate ? (headId) => setForm({ target: { headId } }) : undefined} />
             )}

@@ -93,7 +93,8 @@ export function ChargePicker({ heads, value, onPick, disabled, autoFocus }: { he
             />
           </div>
           <div className="max-h-80 overflow-y-auto py-1" role="listbox">
-            {groups.length === 0 && <div className="px-3 py-4 text-center text-[12px] text-slate-400">No charge matches “{q}”. Add it in Masters → Charge heads.</div>}
+            {!heads && <div className="px-3 py-4 text-center text-[12px] text-slate-400">Loading charges…</div>}
+            {heads && groups.length === 0 && <div className="px-3 py-4 text-center text-[12px] text-slate-400">No charge matches “{q}”. Add it in Masters → Charge heads.</div>}
             {groups.map((g) => (
               <div key={g.category}>
                 <div className="sticky top-0 bg-slate-50 px-3 py-1 text-[10.5px] font-semibold tracking-wide text-slate-500 uppercase">{g.category}</div>

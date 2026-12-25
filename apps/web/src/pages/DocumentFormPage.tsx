@@ -47,6 +47,7 @@ import { useUnsavedGuard } from '../lib/useUnsavedGuard';
 import { showError } from '../lib/notify';
 import { useSession } from '../lib/session';
 import { STATUS_TONE } from './DocumentListPage';
+import { InvoiceExpensesPanel } from './expenses/InvoiceExpensesPanel';
 
 type Labels = Record<string, string | null | undefined>;
 interface Line extends Values {
@@ -133,6 +134,9 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
     staleTime: 0, // always revalidate the single document on open, so a reopen never shows a stale cached copy
   });
   const record = source.data;
+  // Documents made against this invoice, shown as link rows. Certificates and self-sealing certificates
+  // are made from Certificate sets, so the invoice shows its Expenses row in their place.
+  const letterChildren = (record?.letterChildren ?? []).filter((c) => c.doc !== 'certificates' && c.doc !== 'selfSealings');
   const seededStamp = useRef(0); // which server snapshot (dataUpdatedAt) local state currently mirrors
 
   // Seed local state from the server on first load, and RE-seed whenever a newer server snapshot
@@ -583,7 +587,8 @@ function DocumentForm({ def, id, from, shipment, intake }: { def: DocDef; id: st
           )}
           <DraftBanner cache={cache} />
           {!isNew && record?.children && <ChildrenPanel def={def} id={id} items={record.children} canCreate={(m) => can(m, 'create')} dirty={dirty} />}
-          {!isNew && !!record?.letterChildren?.length && <LetterChildrenPanel id={id} items={record.letterChildren} canCreate={(m) => can(m, 'create')} dirty={dirty} />}
+          {!isNew && !!letterChildren.length && <LetterChildrenPanel id={id} items={letterChildren} canCreate={(m) => can(m, 'create')} dirty={dirty} />}
+          {!isNew && def.key === 'commercialInvoices' && <InvoiceExpensesPanel invoiceId={id} dirty={dirty} />}
           <EntityForm
             def={asEntity(def.key, def.key === 'commercialInvoices' ? def.header.filter((f) => !(VALUE_SUMMARY_FIELDS as readonly string[]).includes(f.name)) : def.header)}
             values={header}

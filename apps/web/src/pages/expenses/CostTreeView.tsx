@@ -31,9 +31,11 @@ interface Props {
   onOpenCharge: (c: ChargeView) => void;
   /** Open this lot (and its order) and scroll to it — e.g. arriving from the Orders lot editor. */
   focusLotId?: string | null;
+  /** Open this invoice (or the lot it was made for) and scroll to it — e.g. from the invoice page. */
+  focusInvoiceId?: string | null;
 }
 
-export function CostTreeView({ tree, search, showCompany, onAdd, onOpenCharge, focusLotId }: Props) {
+export function CostTreeView({ tree, search, showCompany, onAdd, onOpenCharge, focusLotId, focusInvoiceId }: Props) {
   const ccy = tree.currency;
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const toggle = (k: string) => setOpen((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
@@ -45,6 +47,23 @@ export function CostTreeView({ tree, search, showCompany, onAdd, onOpenCharge, f
     setOpen((s) => new Set([...s, `o:${o.id}`, `l:${focusLotId}`]));
     setTimeout(() => document.getElementById(`lot-${focusLotId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150);
   }, [focusLotId, tree.orders]);
+  useEffect(() => {
+    if (!focusInvoiceId) return;
+    const scroll = (el: string) => setTimeout(() => document.getElementById(el)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150);
+    for (const o of tree.orders) {
+      const lot = o.lots.find((l) => l.invoice?.id === focusInvoiceId);
+      if (lot) {
+        setOpen((s) => new Set([...s, `o:${o.id}`, `l:${lot.id}`]));
+        return void scroll(`lot-${lot.id}`);
+      }
+      if (o.invoices.some((i) => i.id === focusInvoiceId)) {
+        setOpen((s) => new Set([...s, `o:${o.id}`, `i:${focusInvoiceId}`]));
+        return void scroll(`inv-${focusInvoiceId}`);
+      }
+    }
+    setOpen((s) => new Set([...s, `i:${focusInvoiceId}`]));
+    scroll(`inv-${focusInvoiceId}`);
+  }, [focusInvoiceId, tree.orders]);
 
   // ---- search: keep an order when it, or anything under it, matches; open what matched
   const needle = search.trim().toLowerCase();
@@ -150,7 +169,7 @@ export function CostTreeView({ tree, search, showCompany, onAdd, onOpenCharge, f
     const k = `i:${i.id}`;
     return (
       <Fragment key={i.id}>
-        <tr className="border-t border-slate-100 hover:bg-slate-50/70">
+        <tr id={`inv-${i.id}`} className="border-t border-slate-100 hover:bg-slate-50/70">
           {nameCell(depth, k, i.charges.length > 0, (
             <div className="flex flex-wrap items-baseline gap-x-2">
               <span className="font-medium text-slate-700">{i.number}</span>

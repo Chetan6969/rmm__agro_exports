@@ -3,9 +3,34 @@
  * Sales → Expenses for their forms and detail views.
  */
 import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { popModal, pushModal } from '../lib/modalOpen';
+
+// open panels, newest last — Esc closes only the top one
+const openPanels: number[] = [];
+let panelSeq = 0;
 
 export function SidePanel({ title, subtitle, onClose, children, footer, wide }: { title: ReactNode; subtitle?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    // like Modal: page shortcuts pause while the panel is open (so Esc on a document page does not leave
+    // it), and Esc closes the panel. A dropdown inside that handles Esc itself stops it first.
+    const me = ++panelSeq;
+    openPanels.push(me);
+    pushModal();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || openPanels[openPanels.length - 1] !== me) return;
+      e.preventDefault();
+      close.current();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      openPanels.splice(openPanels.indexOf(me), 1);
+      popModal();
+    };
+  }, []);
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className="absolute inset-0 bg-slate-900/30 backdrop-blur-[1px]" onClick={onClose} />
