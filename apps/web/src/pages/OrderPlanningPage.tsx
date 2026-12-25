@@ -1,4 +1,4 @@
-import { add, formatAmount, mul, round, sub, type PipelineView } from '@rmm/shared';
+import { add, CHARGE_CATEGORY_KEYS, chargeCategoryOrder, formatAmount, mul, OTHER_CHARGE_CATEGORY, round, sub, type PipelineView } from '@rmm/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Check, FileText, Package, Plus, Save, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
@@ -14,7 +14,8 @@ import { showError } from '../lib/notify';
 import { useSession } from '../lib/session';
 
 interface ChargeHead { id: string; code: string; name: string; unit: string; defaultAmount: string; category?: string | null }
-interface Charge { chargeHeadId: string | null; label: string; category?: string | null; qty: string; rate: string; actualAmount?: string | null }
+/** A lot charge. `id` is kept so a save updates the row (its bill details from Sales → Expenses survive). */
+interface Charge { id?: string | null; chargeHeadId: string | null; label: string; category?: string | null; qty: string; rate: string; actualAmount?: string | null; billNo?: string | null; status?: string | null }
 type Pipeline = PipelineView;
 interface Lot {
   id?: string;
@@ -129,7 +130,12 @@ export function OrderPlanningPage() {
 
 function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onDone, onCancel }: { lot: Lot; heads: ChargeHead[]; currency: string; piId: string; readOnly: boolean; canDelete?: boolean; isDraft?: boolean; onDone: () => void; onCancel?: () => void }) {
   const [s, setS] = useState<Lot>(() => ({ ...lot, charges: lot.charges.map((c) => ({ ...c })) }));
+  // saved charges the user removed here — only these are deleted on save
+  const [removed, setRemoved] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  // rate-card grouped by the 13 cost categories (a head on an unknown category falls under Miscellaneous)
+  const catOf = (h: ChargeHead) => (chargeCategoryOrder(h.category) < CHARGE_CATEGORY_KEYS.length ? (h.category as string) : OTHER_CHARGE_CATEGORY);
+  const headGroups = CHARGE_CATEGORY_KEYS.map((cat) => ({ cat, list: heads.filter((h) => catOf(h) === cat) })).filter((g) => g.list.length > 0);
   const plannedTotal = add(s.charges.map(amt), 2);
   const actualTotal = add(s.charges.filter(hasActual).map((c) => round(c.actualAmount as string, 2)), 2);
 
@@ -144,9 +150,13 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
   const save = async () => {
     setBusy(true);
     try {
-      const body = { proformaInvoiceId: piId, lotNo: s.lotNo, market: s.market, quantityMt: s.quantityMt || '0', containerCount: Number(s.containerCount) || 0, targetShipDate: s.targetShipDate || null, status: s.status, notes: s.notes || null, productionOrderId: s.productionOrderId || null, commercialInvoiceId: s.commercialInvoiceId || null, oceanBillId: s.oceanBillId || null, charges: s.charges };
-      if (s.id) await api.put(`/shipments/${s.id}`, body);
-      else await api.post('/shipments', body);
+      const body = { proformaInvoiceId: piId, lotNo: s.lotNo, market: s.market, quantityMt: s.quantityMt || '0', containerCount: Number(s.containerCount) || 0, targetShipDate: s.targetShipDate || null, status: s.status, notes: s.notes || null, productionOrderId: s.productionOrderId || null, commercialInvoiceId: s.commercialInvoiceId || null, oceanBillId: s.oceanBillId || null, charges: s.charges, removedChargeIds: removed };
+      if (s.id) {
+        // keep editing on the saved rows (with their ids) so a second save never adds duplicates
+        const saved = await api.put<Lot>(`/shipments/${s.id}`, body);
+        setS((v) => ({ ...v, charges: saved.charges.map((c) => ({ ...c })) }));
+        setRemoved([]);
+      } else await api.post('/shipments', body);
       toast.success(`Lot ${s.lotNo} saved`);
       onDone();
     } catch (e) {
@@ -193,7 +203,11 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
           {!readOnly && (
             <select className="field-input w-auto text-[12px]" value="" onChange={(e) => { if (e.target.value) addCharge(e.target.value); e.target.value = ''; }}>
               <option value="">+ Add charge…</option>
-              {heads.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+              {headGroups.map((g) => (
+                <optgroup key={g.cat} label={g.cat}>
+                  {g.list.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+                </optgroup>
+              ))}
             </select>
           )}
         </div>
@@ -209,6 +223,9 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
                     <td className="py-1 pr-2">
                       <input className="field-input" disabled={readOnly} value={c.label} onChange={(e) => setCharge(i, { label: e.target.value })} />
                       {c.category && <span className="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{c.category}</span>}
+                      {(c.billNo || c.status === 'BILLED' || c.status === 'PAID') && (
+                        <span className="mt-0.5 ml-1 inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">{c.status === 'PAID' ? 'Paid' : 'Bill'}{c.billNo ? ` · ${c.billNo}` : ''}</span>
+                      )}
                     </td>
                     <td className="py-1 pr-2"><input className="field-input w-16 text-right tabular-nums" inputMode="decimal" disabled={readOnly} value={c.qty} onChange={(e) => setCharge(i, { qty: e.target.value })} /></td>
                     <td className="py-1 pr-2"><input className="field-input w-20 text-right tabular-nums" inputMode="decimal" disabled={readOnly} value={c.rate} onChange={(e) => setCharge(i, { rate: e.target.value })} /></td>
@@ -219,7 +236,10 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
                         <span className={`mt-0.5 block text-right text-[10.5px] font-medium ${Number(variance) > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>{Number(variance) > 0 ? '+' : ''}{formatAmount(variance)} vs planned</span>
                       )}
                     </td>
-                    <td className="py-1 text-right">{!readOnly && <button type="button" aria-label="Remove charge" onClick={() => setS((v) => ({ ...v, charges: v.charges.filter((_, j) => j !== i) }))} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600"><Trash2 className="size-3.5" /></button>}</td>
+                    <td className="py-1 text-right">{!readOnly && <button type="button" aria-label="Remove charge" onClick={() => {
+                          if (c.id) setRemoved((r) => [...r, c.id as string]);
+                          setS((v) => ({ ...v, charges: v.charges.filter((_, j) => j !== i) }));
+                        }} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600"><Trash2 className="size-3.5" /></button>}</td>
                   </tr>
                 );
               })}
@@ -235,6 +255,11 @@ function LotCard({ lot, heads, currency, piId, readOnly, canDelete, isDraft, onD
           </table>
         ) : (
           <p className="text-[12px] text-slate-400">No charges yet. Pick from the rate-card above. Enter the planned rate now; fill the <span className="font-medium">Actual</span> once the real bill comes.</p>
+        )}
+        {s.id && (
+          <Link to={`/expenses?lot=${s.id}`} className="mt-1 inline-block text-[11.5px] font-medium text-brand-700 hover:underline">
+            Vendor, bill no., GST &amp; bill upload → Sales → Expenses
+          </Link>
         )}
       </div>
 

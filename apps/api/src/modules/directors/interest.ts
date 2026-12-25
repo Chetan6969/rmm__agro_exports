@@ -19,6 +19,7 @@ import { exportInterest } from '../../db/schema/index.js';
 import { ensureUsdHistory } from '../exchange-rates.js';
 import { fx, fxFromInr, usdInrOn, type MisCurrency } from '../mis/filter.js';
 import { auditCtx, resolveCompany } from './hedging.js';
+import { isInterestChargeSql, liveChargesSql } from '../expenses/sql.js';
 import { crossCompany, orderOfInvoiceSql, receivablesCte } from './sql.js';
 
 type Row = Record<string, unknown>;
@@ -100,11 +101,11 @@ export async function interestOverview(ccy: MisCurrency) {
     const [sale] = await rows(sql`
       select coalesce(sum(ci.invoice_total * ${fx('ci', ccy)}), 0)::text as invoiced
         from commercial_invoices ci where ci.deleted_at is null and ci.status <> 'CANCELLED'`);
+    // Interest heads booked as expenses are left out here — they are counted as interest entries above.
     const [cost] = await rows(sql`
-      select coalesce(sum(sc.amount * ${fxFromInr(sql`coalesce(s.target_ship_date, pi.document_date)`, ccy)}), 0)::text as costs
-        from shipment_charges sc
-        join shipments s on s.id = sc.shipment_id and s.deleted_at is null and s.status <> 'CANCELLED'
-        join proforma_invoices pi on pi.id = s.proforma_invoice_id`);
+      select coalesce(sum(c.amount * ${fxFromInr(sql`c.cost_date`, ccy)}), 0)::text as costs
+        from ${liveChargesSql} c
+       where not ${isInterestChargeSql('c')}`);
 
     // ---- each entry in the reporting currency (exact decimals)
     type Entry = Row & { status: unknown; kind: unknown; direction: 'income' | 'cost'; value: string; value_rpt: string };

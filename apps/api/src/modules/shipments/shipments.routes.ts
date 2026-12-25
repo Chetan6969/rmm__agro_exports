@@ -3,7 +3,7 @@
  * shipments with planned charges (from the charge-head rate card). Pipeline links (phase 3) live on
  * the shipment row. Company-scoped; RLS applies inside inTenantTx.
  */
-import { add, businessDate, isDecimal, isPositive, mul, round, sub } from '@rmm/shared';
+import { add, businessDate, chargeCost, isDecimal, isPositive, mul, round, sub } from '@rmm/shared';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -22,9 +22,11 @@ type Row = Record<string, unknown>;
 const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 
 const chargeSchema = z.object({
+  /** Existing charge row (kept, so its bill / vendor / GST details survive a lot save); blank = new. */
+  id: z.uuid().nullable().optional(),
   chargeHeadId: z.uuid().nullable().optional(),
   label: z.string().trim().min(1).max(128),
-  category: z.string().max(32).nullable().optional(),
+  category: z.string().max(64).nullable().optional(),
   qty: z.string().refine((v) => isDecimal(v), 'Enter a valid quantity'),
   rate: z.string().refine((v) => isDecimal(v), 'Enter a valid rate'),
   /** Real billed amount once known; blank = not billed yet (then the planned estimate stands). */
@@ -44,6 +46,9 @@ const shipmentSchema = z.object({
   commercialInvoiceId: z.uuid().nullable().optional(),
   oceanBillId: z.uuid().nullable().optional(),
   charges: z.array(chargeSchema).max(50).default([]),
+  /** Charges the user removed in the lot editor. Rows not listed here and not sent (e.g. added from
+   *  Sales → Expenses while the editor was open) are left alone. */
+  removedChargeIds: z.array(z.uuid()).max(100).default([]),
 });
 
 async function piInfo(tx: Tx, piId: string) {
@@ -62,7 +67,11 @@ async function piInfo(tx: Tx, piId: string) {
 async function chargesOf(tx: Tx, shipmentIds: string[]): Promise<Map<string, Row[]>> {
   const map = new Map<string, Row[]>();
   if (!shipmentIds.length) return map;
-  const rows = (await tx.select().from(shipmentCharges).where(inArray(shipmentCharges.shipmentId, shipmentIds)).orderBy(asc(shipmentCharges.position))) as Row[];
+  const rows = (await tx
+    .select()
+    .from(shipmentCharges)
+    .where(and(inArray(shipmentCharges.shipmentId, shipmentIds), isNull(shipmentCharges.deletedAt)))
+    .orderBy(asc(shipmentCharges.position), asc(shipmentCharges.createdAt))) as Row[];
   for (const c of rows) {
     const list = map.get(c.shipmentId as string) ?? [];
     list.push(c);
@@ -173,29 +182,59 @@ export async function setStage(tx: Tx, ctx: RequestContext, shipmentId: string, 
   return getShipment(tx, ctx, shipmentId);
 }
 
-async function writeCharges(tx: Tx, companyId: string, shipmentId: string, charges: z.infer<typeof chargeSchema>[]) {
-  await tx.delete(shipmentCharges).where(eq(shipmentCharges.shipmentId, shipmentId));
-  if (charges.length) {
-    await tx.insert(shipmentCharges).values(
-      charges.map((c, i) => {
-        const planned = round(mul(c.qty, c.rate, 2), 2);
-        const hasActual = c.actualAmount != null && String(c.actualAmount).trim() !== '';
-        const actual = hasActual ? round(c.actualAmount as string, 2) : null;
-        return {
-          companyId,
-          shipmentId,
-          chargeHeadId: c.chargeHeadId ?? null,
-          label: c.label,
-          category: c.category ?? null,
-          qty: c.qty,
-          rate: c.rate,
-          plannedAmount: planned,
-          actualAmount: actual,
-          amount: actual ?? planned, // effective cost
-          position: i + 1,
-        };
-      }),
-    );
+/**
+ * Save a lot's planned charges (Orders → lot editor). Rows are matched by id so the bill details a
+ * charge carries from Sales → Expenses (vendor, bill no., GST, status, uploaded bills) are kept; only
+ * the planning fields change. New rows are added; only rows the user removed are soft-deleted, so a
+ * charge added from Sales → Expenses while the lot editor was open is never lost.
+ */
+async function writeCharges(tx: Tx, ctx: RequestContext, companyId: string, shipmentId: string, proformaInvoiceId: string, charges: z.infer<typeof chargeSchema>[], removedIds: string[]) {
+  const existing = (await tx
+    .select({ id: shipmentCharges.id, gstAmount: shipmentCharges.gstAmount, gstClaimable: shipmentCharges.gstClaimable, status: shipmentCharges.status, version: shipmentCharges.version })
+    .from(shipmentCharges)
+    .where(and(eq(shipmentCharges.shipmentId, shipmentId), isNull(shipmentCharges.deletedAt)))) as Row[];
+  const byId = new Map(existing.map((r) => [r.id as string, r]));
+  const kept = new Set<string>();
+  const now = new Date();
+  for (const [i, c] of charges.entries()) {
+    const planned = round(mul(c.qty, c.rate, 2), 2);
+    const hasActual = c.actualAmount != null && String(c.actualAmount).trim() !== '';
+    const actual = hasActual ? round(c.actualAmount as string, 2) : null;
+    const planning = { chargeHeadId: c.chargeHeadId ?? null, label: c.label, category: c.category ?? null, qty: c.qty, rate: c.rate, plannedAmount: planned, actualAmount: actual, position: i + 1, proformaInvoiceId };
+    const old = c.id ? byId.get(c.id) : undefined;
+    if (old && !kept.has(c.id as string)) {
+      kept.add(c.id as string);
+      // a bill amount moves an estimate to "bill received"; clearing it moves it back (paid stays paid)
+      const status = old.status === 'PAID' ? 'PAID' : actual != null ? 'BILLED' : 'ESTIMATE';
+      await tx
+        .update(shipmentCharges)
+        .set({
+          ...planning,
+          amount: chargeCost({ planned, actual, gst: str(old.gstAmount), gstClaimable: old.gstClaimable as boolean }),
+          status,
+          updatedAt: now,
+          updatedBy: ctx.userId,
+          version: Number(old.version) + 1,
+        })
+        .where(eq(shipmentCharges.id, c.id as string));
+    } else {
+      await tx.insert(shipmentCharges).values({
+        ...planning,
+        companyId,
+        shipmentId,
+        amount: chargeCost({ planned, actual }),
+        status: actual != null ? 'BILLED' : 'ESTIMATE',
+        createdBy: ctx.userId,
+        updatedBy: ctx.userId,
+      });
+    }
+  }
+  const removed = removedIds.filter((id) => byId.has(id) && !kept.has(id));
+  if (removed.length) {
+    await tx
+      .update(shipmentCharges)
+      .set({ deletedAt: now, deletedBy: ctx.userId, deleteReason: 'Removed in order planning', updatedAt: now, updatedBy: ctx.userId })
+      .where(inArray(shipmentCharges.id, removed));
   }
 }
 
@@ -241,7 +280,7 @@ export async function createShipment(tx: Tx, ctx: RequestContext, body: unknown)
   const p = shipmentSchema.parse(body);
   await checkLinks(tx, p);
   const [row] = (await tx.insert(shipments).values({ ...shipmentValues(p), companyId, createdBy: ctx.userId, updatedBy: ctx.userId }).returning()) as Row[];
-  await writeCharges(tx, companyId, row.id as string, p.charges);
+  await writeCharges(tx, ctx, companyId, row.id as string, p.proformaInvoiceId, p.charges, []);
   await audit(tx, ctx, { entity: 'shipments', recordId: row.id as string, action: 'create', after: row });
   return getShipment(tx, ctx, row.id as string);
 }
@@ -254,7 +293,7 @@ export async function updateShipment(tx: Tx, ctx: RequestContext, id: string, bo
   if (!before) throw notFound('Shipment not found');
   await checkLinks(tx, p);
   const [row] = (await tx.update(shipments).set({ ...shipmentValues(p), updatedAt: new Date(), updatedBy: ctx.userId }).where(eq(shipments.id, id)).returning()) as Row[];
-  await writeCharges(tx, companyId, id, p.charges);
+  await writeCharges(tx, ctx, companyId, id, p.proformaInvoiceId, p.charges, p.removedChargeIds);
   await audit(tx, ctx, { entity: 'shipments', recordId: id, action: 'update', before, after: row });
   return getShipment(tx, ctx, id);
 }

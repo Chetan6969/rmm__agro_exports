@@ -7,7 +7,8 @@
 import type { PipelineStep } from '@rmm/shared';
 import { boolean, date, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { id, recordColumns } from './columns.js';
-import { proformaInvoices } from './documents.js';
+import { files } from './core.js';
+import { commercialInvoices, proformaInvoices } from './documents.js';
 import { companies } from './masters.js';
 
 export const shipments = pgTable(
@@ -61,6 +62,12 @@ export const shipments = pgTable(
   (t) => [index('shipments_company_idx').on(t.companyId), index('shipments_pi_idx').on(t.proformaInvoiceId)],
 );
 
+/**
+ * One shipment charge / expense. Attached to a lot, an order (PO) or an export invoice — at least one.
+ * Lot charges are planned in Orders; every charge can carry vendor, bill no., GST and uploaded bills
+ * (Sales → Expenses). `amount` is the cost counted everywhere (MIS, Directors): the bill if known, else
+ * the estimate, plus GST only when GST cannot be claimed back (shared `chargeCost`).
+ */
 export const shipmentCharges = pgTable(
   'shipment_charges',
   {
@@ -68,25 +75,65 @@ export const shipmentCharges = pgTable(
     companyId: uuid('company_id')
       .notNull()
       .references((): AnyPgColumn => companies.id, { onDelete: 'restrict' }),
-    shipmentId: uuid('shipment_id')
-      .notNull()
-      .references((): AnyPgColumn => shipments.id, { onDelete: 'cascade' }),
+    shipmentId: uuid('shipment_id').references((): AnyPgColumn => shipments.id, { onDelete: 'cascade' }),
+    proformaInvoiceId: uuid('proforma_invoice_id').references((): AnyPgColumn => proformaInvoices.id, { onDelete: 'set null' }),
+    commercialInvoiceId: uuid('commercial_invoice_id').references((): AnyPgColumn => commercialInvoices.id, { onDelete: 'set null' }),
     chargeHeadId: uuid('charge_head_id'),
     label: text('label').notNull(),
-    /** Cost category snapshot (from the charge head) — Packaging | Logistics | Port | Finance | Risk | Other. */
+    /** Cost category snapshot (from the charge head) — one of the 13 CHARGE_CATEGORIES. */
     category: text('category'),
     qty: numeric('qty', { precision: 14, scale: 3 }).notNull().default('1'),
     rate: numeric('rate', { precision: 15, scale: 2 }).notNull().default('0'),
     /** Planned estimate = qty × rate. */
     plannedAmount: numeric('planned_amount', { precision: 15, scale: 2 }).notNull().default('0'),
-    /** Actual amount once the real bill is in (null = not billed yet). */
+    /** The bill's taxable amount once known (null = not billed yet). */
     actualAmount: numeric('actual_amount', { precision: 15, scale: 2 }),
-    /** Effective cost = actual if known, else planned. Kept so existing reads (e.g. Logistics MIS) stay correct. */
+    /** Cost counted = chargeCost(planned, actual, gst, gstClaimable). */
     amount: numeric('amount', { precision: 15, scale: 2 }).notNull().default('0'),
+    vendorId: uuid('vendor_id'),
+    vendorName: text('vendor_name'),
+    billNo: text('bill_no'),
+    billDate: date('bill_date'),
+    gstAmount: numeric('gst_amount', { precision: 15, scale: 2 }).notNull().default('0'),
+    /** true = GST comes back as input tax credit (not a cost). */
+    gstClaimable: boolean('gst_claimable').notNull().default(true),
+    /** Optional: the bill was in a foreign currency — fc_amount × fx_rate = the ₹ actual amount. */
+    fcCurrency: text('fc_currency'),
+    fcAmount: numeric('fc_amount', { precision: 15, scale: 2 }),
+    fxRate: numeric('fx_rate', { precision: 14, scale: 6 }),
+    /** ESTIMATE | BILLED | PAID */
+    status: text('status').notNull().default('ESTIMATE'),
+    paidDate: date('paid_date'),
+    note: text('note'),
     position: integer('position').notNull().default(0),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    ...recordColumns(),
   },
-  (t) => [index('shipment_charges_shipment_idx').on(t.shipmentId)],
+  (t) => [
+    index('shipment_charges_shipment_idx').on(t.shipmentId),
+    index('shipment_charges_company_idx').on(t.companyId),
+    index('shipment_charges_order_idx').on(t.proformaInvoiceId),
+    index('shipment_charges_invoice_idx').on(t.commercialInvoiceId),
+  ],
+);
+
+/** Uploaded bills of a charge (one charge can have several files). */
+export const shipmentChargeFiles = pgTable(
+  'shipment_charge_files',
+  {
+    id: id(),
+    companyId: uuid('company_id')
+      .notNull()
+      .references((): AnyPgColumn => companies.id, { onDelete: 'restrict' }),
+    chargeId: uuid('charge_id')
+      .notNull()
+      .references((): AnyPgColumn => shipmentCharges.id, { onDelete: 'cascade' }),
+    fileId: uuid('file_id')
+      .notNull()
+      .references((): AnyPgColumn => files.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdBy: uuid('created_by'),
+  },
+  (t) => [uniqueIndex('shipment_charge_files_uq').on(t.chargeId, t.fileId), index('shipment_charge_files_company_idx').on(t.companyId)],
 );
 
 /** Manual pipeline steps per shipment (document-backed steps are derived from the shipment's links). */

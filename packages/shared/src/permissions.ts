@@ -39,6 +39,7 @@ export const MODULES: ModuleDef[] = [
   { key: 'sales.vendorPos', label: 'Purchase orders (to suppliers)', group: 'Purchase', actions: ['view', 'create', 'edit', 'delete', 'print'] },
   { key: 'sales.purchaseInvoices', label: 'Purchase invoices (supplier bills)', group: 'Purchase', actions: ['view', 'create', 'edit', 'delete'] },
   { key: 'sales.shipments', label: 'Shipments / order planning', group: 'Sales', actions: ['view', 'create', 'edit', 'delete'] },
+  { key: 'sales.expenses', label: 'Expenses (shipment charges & bills)', group: 'Sales', actions: ['view', 'create', 'edit', 'delete', 'export'] },
   { key: 'mis.dashboard', label: 'MIS dashboard', group: 'MIS', actions: ['view', 'export'] },
   // Report exports: a standalone section that pulls filtered, cross-company datasets out to Excel / PDF.
   // `view` opens the section and its on-screen preview; `export` downloads the Excel / PDF file.

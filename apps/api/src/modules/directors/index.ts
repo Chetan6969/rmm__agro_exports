@@ -9,6 +9,7 @@
  * Managing the allowlist is done here too (a director can add/remove directors) — there is no
  * screen for it anywhere else, so no admin can see or change who is a director.
  */
+import { OTHER_CHARGE_CATEGORY } from '@rmm/shared';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -20,6 +21,7 @@ import { ensureUsdHistory } from '../exchange-rates.js';
 import { fx, fxFromInr, type MisCurrency } from '../mis/filter.js';
 import { hedgingRoutes } from './hedging.js';
 import { interestRoutes } from './interest.js';
+import { liveChargesSql } from '../expenses/sql.js';
 import { crossCompany, dispatchedSql, orderOfInvoiceSql, receivablesCte } from './sql.js';
 
 export const ccyOf = (q: Record<string, unknown>): MisCurrency => (String(q?.ccy ?? '').toUpperCase() === 'INR' ? 'INR' : 'USD');
@@ -173,16 +175,15 @@ async function dashboard(ccy: MisCurrency) {
       .filter((r) => r.invoiced_rpt > 0.5 || r.received_rpt > 0.5 || r.pipeline_mt > 0.001)
       .sort((a, b) => b.invoiced_rpt - a.invoiced_rpt);
 
-    // Shipment-side costs (recorded in ₹ on each lot), by category, in the reporting currency.
-    // Net margin = everything invoiced − these costs (sale side only — goods/procurement cost is not here).
-    const costFx = fxFromInr(sql`coalesce(s.target_ship_date, pi.document_date)`, ccy);
+    // Shipment-side costs (recorded in ₹ on lots, orders and invoices — Sales → Expenses), by category,
+    // in the reporting currency. Net margin = everything invoiced − these costs (sale side only —
+    // goods/procurement cost is not here).
+    const costFx = fxFromInr(sql`c.cost_date`, ccy);
     const costByCat = (await rows(sql`
-      select coalesce(nullif(sc.category, ''), 'Other') as category,
-             coalesce(sum(sc.amount * ${costFx}), 0)::float8 as amount
-        from shipment_charges sc
-        join shipments s on s.id = sc.shipment_id and s.deleted_at is null and s.status <> 'CANCELLED'
-        join proforma_invoices pi on pi.id = s.proforma_invoice_id
-       group by 1 having coalesce(sum(sc.amount * ${costFx}), 0) > 0.005 order by 2 desc`))
+      select coalesce(nullif(c.category, ''), ${OTHER_CHARGE_CATEGORY}) as category,
+             coalesce(sum(c.amount * ${costFx}), 0)::float8 as amount
+        from ${liveChargesSql} c
+       group by 1 having coalesce(sum(c.amount * ${costFx}), 0) > 0.005 order by 2 desc`))
       .map((r) => ({ name: String(r.category), value: Math.round(Number(r.amount) * 100) / 100 }));
     const totalCost = Math.round(costByCat.reduce((t, r) => t + r.value, 0) * 100) / 100;
 
@@ -579,14 +580,14 @@ async function invoiceDetail(id: string) {
     const payments = await rows(sql`
       select to_char(payment_date, 'YYYY-MM-DD') as date, amount::text as amount, mode, reference, note
         from payments where commercial_invoice_id = ${id} and deleted_at is null order by payment_date`);
-    // Shipment-side costs booked on this invoice's lot(s), in ₹ (as recorded).
+    // Shipment-side costs booked on this invoice (directly or on its lot), in ₹ (as recorded).
     const costLines = await rows(sql`
-      select coalesce(nullif(sc.category, ''), 'Other') as category, sc.label,
-             sc.planned_amount::text as planned, sc.actual_amount::text as actual, sc.amount::text as amount
-        from shipment_charges sc
-        join shipments s on s.id = sc.shipment_id and s.deleted_at is null
-       where s.commercial_invoice_id = ${id}
-       order by sc.category, sc.position`);
+      select coalesce(nullif(c.category, ''), ${OTHER_CHARGE_CATEGORY}) as category, c.label,
+             c.planned_amount::text as planned, c.actual_amount::text as actual, c.amount::text as amount,
+             c.vendor_name, c.bill_no, to_char(c.bill_date, 'YYYY-MM-DD') as bill_date, c.status
+        from ${liveChargesSql} c
+       where c.invoice_id = ${id}
+       order by c.category, c.position, c.created_at`);
     const costTotalInr = costLines.reduce((t, c) => t + Number(c.amount ?? 0), 0);
     const costs = { lines: costLines, total_inr: String(Math.round(costTotalInr * 100) / 100), value_inr: String(header.value_inr ?? '') };
     return { header, lines, schedule, payments, costs };

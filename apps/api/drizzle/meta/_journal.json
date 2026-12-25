@@ -337,6 +337,13 @@
       "when": 1798000000000,
       "tag": "0047_treasury",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1798100000000,
+      "tag": "0048_expenses",
+      "breakpoints": true
     }
   ]
 }

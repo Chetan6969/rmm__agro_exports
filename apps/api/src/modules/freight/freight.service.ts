@@ -15,6 +15,7 @@ import path from 'node:path';
 import {
   add,
   businessDate,
+  chargeCost,
   DEFAULT_MAIL_TEMPLATES,
   enquiryTag,
   extractQuote,
@@ -504,22 +505,50 @@ export async function compare(tx: Tx, e: Enquiry, threads: Thread[]) {
   return { rows, warnings: [...new Set(warnings)], usdInr };
 }
 
-/** The awarded freight as a ₹ charge on the shipment lot (replaces an earlier ocean freight line). */
+/**
+ * The awarded freight as a ₹ charge on the shipment lot. An earlier ocean-freight line is updated in
+ * place (its vendor / bill / GST details from Sales → Expenses are kept); extra duplicates are removed.
+ */
 export async function applyFreightToShipment(tx: Tx, e: Enquiry, carrier: string, q: Quote) {
   if (!e.shipmentId) return null;
   const rates = await inrRates(tx);
   const fx = rates[q.currency];
   if (!fx) throw badRequest(`No exchange rate for ${q.currency}`, `Add ${q.currency} with its exchange rate in Masters → Currencies, then award again.`);
-  const [s] = await tx.select({ id: shipments.id }).from(shipments).where(and(eq(shipments.id, e.shipmentId), isNull(shipments.deletedAt)));
+  const [s] = await tx.select({ id: shipments.id, piId: shipments.proformaInvoiceId }).from(shipments).where(and(eq(shipments.id, e.shipmentId), isNull(shipments.deletedAt)));
   if (!s) return null;
   const heads = masterTables.chargeHeads;
-  const [head] = (await tx.select({ id: heads.id, name: heads.name }).from(heads).where(and(sql`${heads.name} ilike '%freight%'`, isNull(heads.deletedAt))).orderBy(asc(heads.name)).limit(1)) as { id: string; name: string }[];
+  const [head] = (await tx
+    .select({ id: heads.id, name: heads.name, category: heads.category })
+    .from(heads)
+    .where(and(sql`${heads.name} ilike '%freight%'`, isNull(heads.deletedAt)))
+    .orderBy(sql`(${heads.name} ilike 'ocean freight') desc`, asc(heads.name))
+    .limit(1)) as { id: string; name: string; category: string | null }[];
   const qty = q.perContainer ? String(Math.max(1, e.containerCount)) : '1';
   const rate = mul(add([q.amount, q.surcharges ?? '0']), String(fx), 2);
-  const existing = await tx.select({ id: shipmentCharges.id, label: shipmentCharges.label, head: shipmentCharges.chargeHeadId, position: shipmentCharges.position }).from(shipmentCharges).where(eq(shipmentCharges.shipmentId, s.id));
+  const planned = mul(qty, rate, 2);
+  const existing = await tx
+    .select({ id: shipmentCharges.id, label: shipmentCharges.label, head: shipmentCharges.chargeHeadId, position: shipmentCharges.position, actual: shipmentCharges.actualAmount, gst: shipmentCharges.gstAmount, gstClaimable: shipmentCharges.gstClaimable, version: shipmentCharges.version })
+    .from(shipmentCharges)
+    .where(and(eq(shipmentCharges.shipmentId, s.id), isNull(shipmentCharges.deletedAt)))
+    .orderBy(asc(shipmentCharges.position));
   const old = existing.filter((c) => (head && c.head === head.id) || /^ocean freight/i.test(c.label));
-  if (old.length) await tx.delete(shipmentCharges).where(inArray(shipmentCharges.id, old.map((c) => c.id)));
   const label = `Ocean freight — ${carrier} (${q.currency} ${q.amount}${q.perContainer ? '/cntr' : ''} @ ₹${fx})`.slice(0, 128);
-  await tx.insert(shipmentCharges).values({ companyId: e.companyId, shipmentId: s.id, chargeHeadId: head?.id ?? null, label, qty, rate, amount: mul(qty, rate, 2), position: old[0]?.position ?? existing.length });
-  return { shipmentId: s.id, label, amountInr: mul(qty, rate, 2) };
+  const planning = { chargeHeadId: head?.id ?? null, label, category: head?.category ?? 'Container & Shipping Line', qty, rate, plannedAmount: planned, proformaInvoiceId: s.piId };
+  const now = new Date();
+  const [keep, ...dupes] = old;
+  if (keep) {
+    await tx
+      .update(shipmentCharges)
+      .set({ ...planning, amount: chargeCost({ planned, actual: keep.actual, gst: keep.gst, gstClaimable: keep.gstClaimable }), updatedAt: now, version: keep.version + 1 })
+      .where(eq(shipmentCharges.id, keep.id));
+  } else {
+    await tx.insert(shipmentCharges).values({ ...planning, companyId: e.companyId, shipmentId: s.id, amount: planned, status: 'ESTIMATE', position: existing.length + 1 });
+  }
+  if (dupes.length) {
+    await tx
+      .update(shipmentCharges)
+      .set({ deletedAt: now, deleteReason: 'Replaced by the awarded freight', updatedAt: now })
+      .where(inArray(shipmentCharges.id, dupes.map((c) => c.id)));
+  }
+  return { shipmentId: s.id, label, amountInr: planned };
 }

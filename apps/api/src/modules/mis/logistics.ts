@@ -36,7 +36,7 @@ export async function misLogistics(tx: Tx, f: MisFilter) {
     sql`select coalesce(nullif(sc.label, ''), 'Other') as head,
                 coalesce(sum(sc.amount * ${chargeFx}), 0)::text as amount
          from shipment_charges sc
-         join shipments s on s.id = sc.shipment_id
+         join shipments s on s.id = sc.shipment_id and sc.deleted_at is null
          join proforma_invoices pi on pi.id = s.proforma_invoice_id
          where s.deleted_at is null and ${w}
          group by sc.label order by sum(sc.amount * ${chargeFx}) desc`,
