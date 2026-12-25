@@ -1,6 +1,7 @@
 import { DOC_LIST, ENTITY_LIST, MENU_ORDER, type Action, type EntityDef } from '@rmm/shared';
 import {
   Banknote,
+  Calculator,
   Wallet,
   BarChart3,
   Boxes,
@@ -88,6 +89,7 @@ export const NAV: NavItem[] = [
   { id: 'directors', label: 'Directors board', path: '/directors', group: DIRECTORS, director: true, keywords: 'directors confidential private payments receivable due overdue upcoming pipeline collection money mis board', icon: Landmark },
   { id: 'directors-hedging', label: 'Dollar hedging', path: '/directors/hedging', group: DIRECTORS, director: true, keywords: 'dollar hedging hedge forward contract option collar future pcfc usd inr currency exposure cover mtm mark to market maturity rollover', icon: ShieldCheck },
   { id: 'directors-interest', label: 'Export interest', path: '/directors/interest', group: DIRECTORS, director: true, keywords: 'interest usance overdue late payment bill discounting negotiation packing credit pcfc epc subvention interest equalisation', icon: Percent },
+  { id: 'directors-costing', label: 'Shipment costing', path: '/directors/costing', group: DIRECTORS, director: true, keywords: 'shipment costing cost per mt charges expenses po lot invoice margin tentative costing bills vendor category', icon: Calculator },
   // Report exports: its own section — filtered datasets across every company, downloaded as Excel / PDF.
   { id: 'report-exports', label: 'Report exports', path: '/reports', group: 'Reports', perm: ['reports.export', 'view'], keywords: 'export excel pdf report invoices all companies company download spreadsheet print professional', icon: FileDown },
   // Planning (sections follow the order of this list: MIS, Planning, Sales, ...): orders, documents in, shipments tracked

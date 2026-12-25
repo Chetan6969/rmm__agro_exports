@@ -6,6 +6,7 @@
  * can go list → invoice → back without losing your place. It never leaves the board.
  */
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router';
 import { ArrowLeft, X } from 'lucide-react';
 import { api } from '../../lib/api';
 import { num } from '../../components/mis';
@@ -132,14 +133,16 @@ function InvoiceDetail({ id }: { id: string }) {
         </Section>
       </div>
 
-      <Section title="Shipment costs & margin">
+      <Section title="Charges & margin">
         <MiniTable
-          head={['Charge', 'Planned (₹)', 'Actual (₹)']}
-          empty="No costs recorded on this invoice's lot yet"
+          head={['Charge', 'Vendor · bill', 'Estimate (₹)', 'Bill (₹)', 'Cost (₹)']}
+          empty="No charges booked on this invoice or its lot yet"
           rows={d.costs.lines.map((c) => [
             <span>{txt(c.label)}{c.category ? <span className="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[10px] text-slate-500">{txt(c.category)}</span> : null}</span>,
+            <span className="text-slate-500">{[c.vendor_name, c.bill_no ? `#${String(c.bill_no)}` : null].filter(Boolean).map(String).join(' · ') || '—'}</span>,
             amt(c.planned),
             c.actual == null || String(c.actual).trim() === '' ? '—' : amt(c.actual),
+            amt(c.amount),
           ])}
         />
         {(() => {
@@ -154,13 +157,20 @@ function InvoiceDetail({ id }: { id: string }) {
             </div>
           );
         })()}
-        <p className="mt-1 text-[11px] text-slate-400">Costs are shown in ₹ as recorded on the lot; value is this invoice converted to ₹. Goods/procurement cost is not included.</p>
+        <p className="mt-1 text-[11px] text-slate-400">
+          Charges in ₹ as booked in Sales → Expenses (on this invoice or its lot); cost = the bill if in, else the estimate (+ GST when it can’t be claimed). Value is this invoice in ₹. Goods / procurement cost is not included.{' '}
+          <Link to="/directors/costing" className="font-medium text-brand-700 hover:underline">Shipment costing →</Link>
+        </p>
       </Section>
     </div>
   );
 }
 
-interface OrderData { header: Record<string, unknown>; lines: Record<string, unknown>[] }
+interface OrderData {
+  header: Record<string, unknown>;
+  lines: Record<string, unknown>[];
+  costs?: { byCategory: Record<string, unknown>[]; total_inr: string; count: number; on_estimate: number };
+}
 
 function OrderDetail({ id }: { id: string }) {
   const q = useQuery({ queryKey: ['directors', 'order', id], queryFn: () => api.get<OrderData>(`/directors/order/${id}`) });
@@ -188,6 +198,24 @@ function OrderDetail({ id }: { id: string }) {
           rows={d.lines.map((l) => [<span>{txt(l.product)}{l.packing ? <span className="block text-[11px] text-slate-400">{txt(l.packing)}</span> : null}</span>, num(l.quantity_mt).toLocaleString('en-IN', { maximumFractionDigits: 3 }), amt(l.rate_per_mt), amt(l.amount)])}
         />
       </Section>
+      {d.costs && (
+        <Section title={`Charges (${d.costs.count})`}>
+          <MiniTable
+            head={['Category', 'Charges', 'Cost (₹)']}
+            empty="No charges booked on this order, its lots or invoices yet"
+            rows={d.costs.byCategory.map((c) => [txt(c.category), txt(c.n), amt(c.amount)])}
+          />
+          {d.costs.count > 0 && (
+            <div className="mt-2 flex items-center justify-between text-[12px]">
+              <span className="font-semibold text-slate-700">
+                Total ₹ {amt(d.costs.total_inr)}
+                {d.costs.on_estimate ? <span className="ml-1 font-normal text-amber-600">(tentative — {d.costs.on_estimate} on estimate)</span> : null}
+              </span>
+              <Link to="/directors/costing" className="font-medium text-brand-700 hover:underline">Per lot & invoice → Shipment costing</Link>
+            </div>
+          )}
+        </Section>
+      )}
     </div>
   );
 }

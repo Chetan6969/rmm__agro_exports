@@ -97,16 +97,16 @@ export function CostTreeView({ tree, search, showCompany, onAdd, onOpenCharge, f
   const numbers = (m: Measures, t: Totals, company?: string) => (
     <>
       {showCompany && <td className="py-2 pr-2 text-[11.5px] text-slate-500">{company ?? ''}</td>}
-      <td className="py-2 pr-2 text-right tabular-nums">{fmtMt(m.mt)}</td>
-      <td className="py-2 pr-2 text-right tabular-nums">{m.containers || '—'}</td>
-      <td className="py-2 pr-2 text-right tabular-nums">{Number(m.value) ? fmtMoney(m.value, ccy) : '—'}</td>
-      <td className="py-2 pr-2 text-right tabular-nums">{t.count || '—'}</td>
-      <td className="py-2 pr-2 text-right font-semibold tabular-nums">
+      <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">{fmtMt(m.mt)}</td>
+      <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">{m.containers || '—'}</td>
+      <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">{Number(m.value) ? fmtMoney(m.value, ccy) : '—'}</td>
+      <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">{t.count || '—'}</td>
+      <td className="py-2 pr-2 text-right font-semibold whitespace-nowrap tabular-nums">
         {t.count ? fmtMoney(t.cost, ccy) : '—'}
         {m.tentative && <span className="ml-1 rounded bg-amber-50 px-1 text-[10px] font-medium text-amber-700" title={`${t.estimateOnly} line(s) still on an estimate`}>tentative</span>}
       </td>
-      <td className="py-2 pr-2 text-right tabular-nums">{t.count && m.costPerMt ? fmtMoney(m.costPerMt, ccy) : '—'}</td>
-      <td className="py-2 pr-2 text-right tabular-nums">{t.count && m.costPct ? `${m.costPct}%` : '—'}</td>
+      <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">{t.count && m.costPerMt ? fmtMoney(m.costPerMt, ccy) : '—'}</td>
+      <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">{t.count && m.costPct ? `${m.costPct}%` : '—'}</td>
     </>
   );
   const addBtn = (t: ChargeTarget, label = 'Add charge') =>

@@ -5,6 +5,7 @@
  * default, so they never see this screen or its data.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router';
 import { AlertTriangle, Banknote, CalendarClock, Coins, Download, Package, Search, Ship, TrendingUp, Users, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../lib/api';
@@ -221,17 +222,21 @@ export function DirectorsPage() {
               <Kpi label="Overdue" value={money(overdue, ccy)} tone="rose" icon={<AlertTriangle className="size-5" />} sub={`${bucketOf(d.receivables.buckets, 'overdue')?.count ?? 0} invoices past due`} onClick={() => openDueBucket('overdue', 'Overdue')} />
               <Kpi label="In pipeline" value={mt(pipeMt)} tone="violet" icon={<Ship className="size-5" />} sub={`${pipeCntr} containers to ship`} onClick={() => openPipeline('', 'All lots to ship')} />
               <Kpi label="Buyers" value={String(a?.counts.buyers ?? 0)} tone="teal" icon={<Users className="size-5" />} sub={`${a?.counts.orders ?? 0} open orders`} onClick={() => openInvoiceList('All invoices (by buyer)', [...lifeRows].sort((x, y) => String(x.buyer ?? '').localeCompare(String(y.buyer ?? ''))))} />
-              <Kpi label="Shipment costs" value={money(totalCost, ccy)} tone="amber" icon={<Coins className="size-5" />} sub="Packaging, freight, port, risk & more" />
+              <Kpi label="Shipment costs" value={money(totalCost, ccy)} tone="amber" icon={<Coins className="size-5" />} sub="Per PO / lot / invoice → shipment costing" to="/directors/costing" />
               <Kpi label="Net margin" value={money(netMargin, ccy)} tone={netMargin >= 0 ? 'emerald' : 'rose'} icon={<TrendingUp className="size-5" />} sub={invoiced > 0 ? `${Math.round((netMargin / invoiced) * 100)}% of invoiced · sale − costs` : 'Invoiced − costs'} />
             </div>
 
-            {/* Costs & margin — shipment-side costs recorded on each lot */}
+            {/* Costs & margin — shipment-side charges booked in Sales → Expenses (order / lot / invoice) */}
             <div className="grid gap-4 xl:grid-cols-3">
-              <Panel title="Cost by category" subtitle={`Where the ${money(totalCost, ccy)} of shipment costs goes (${ccy})`}>
+              <Panel
+                title="Cost by category"
+                subtitle={`Where the ${money(totalCost, ccy)} of shipment costs goes (${ccy})`}
+                right={<Link to="/directors/costing" className="text-[12px] font-medium text-brand-700 hover:underline">View shipment costing →</Link>}
+              >
                 {costByCategory.length ? (
                   <PieDonut data={costByCategory} ccy={ccy} colors={COLORS} />
                 ) : (
-                  <p className="py-12 text-center text-[13px] text-slate-400">No costs recorded yet. Add charges on each lot (Planning → open an order → a lot), with a planned rate and the actual bill.</p>
+                  <p className="py-12 text-center text-[13px] text-slate-400">No charges yet. They are added in Sales → Expenses — on an order, a lot or an invoice, with the estimate, the bill and GST.</p>
                 )}
               </Panel>
               <Panel className="xl:col-span-2" title="Sale vs cost vs margin" subtitle={`Everything invoiced, minus shipment-side costs (${ccy}) · goods/procurement cost not included`}>

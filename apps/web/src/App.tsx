@@ -35,6 +35,7 @@ import { MasterListPage } from './pages/MasterListPage';
 import { DirectorsPage } from './pages/directors/DirectorsPage';
 import { HedgingPage } from './pages/directors/HedgingPage';
 import { InterestPage } from './pages/directors/InterestPage';
+import { CostingPage } from './pages/directors/CostingPage';
 import { BuyersPage } from './pages/mis/BuyersPage';
 import { DocumentationPage } from './pages/mis/DocumentationPage';
 import { FinancialPage } from './pages/mis/FinancialPage';
@@ -70,6 +71,7 @@ const router = createBrowserRouter([
       { path: '/directors', element: <DirectorsPage /> },
       { path: '/directors/hedging', element: <HedgingPage /> },
       { path: '/directors/interest', element: <InterestPage /> },
+      { path: '/directors/costing', element: <CostingPage /> },
       { path: '/reports', element: <ReportExportPage /> },
       { path: '/shipments', element: <ShipmentsPage /> },
       { path: '/expenses', element: <ExpensesPage /> },

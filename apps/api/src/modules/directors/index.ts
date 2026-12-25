@@ -19,6 +19,7 @@ import { requireCtx, requireDirector } from '../../core/context.js';
 import { badRequest } from '../../core/errors.js';
 import { ensureUsdHistory } from '../exchange-rates.js';
 import { fx, fxFromInr, type MisCurrency } from '../mis/filter.js';
+import { costingRoutes } from './costing.js';
 import { hedgingRoutes } from './hedging.js';
 import { interestRoutes } from './interest.js';
 import { liveChargesSql } from '../expenses/sql.js';
@@ -626,7 +627,21 @@ async function orderDetail(id: string) {
         left join products p on p.id = ol.product_id
        where ol.document_id = ${id}
        order by ol.position`);
-    return { header, lines };
+    // Charges booked on this order, its lots and its invoices (Sales → Expenses), in ₹ as recorded.
+    const costByCat = await rows(sql`
+      select coalesce(nullif(c.category, ''), ${OTHER_CHARGE_CATEGORY}) as category, count(*)::int as n,
+             coalesce(sum(c.amount), 0)::text as amount,
+             count(*) filter (where c.actual_amount is null and c.status = 'ESTIMATE')::int as on_estimate
+        from ${liveChargesSql} c
+       where c.order_id = ${id}
+       group by 1 order by sum(c.amount) desc`);
+    const costs = {
+      byCategory: costByCat,
+      total_inr: String(Math.round(costByCat.reduce((t, c) => t + Number(c.amount ?? 0), 0) * 100) / 100),
+      count: costByCat.reduce((t, c) => t + Number(c.n ?? 0), 0),
+      on_estimate: costByCat.reduce((t, c) => t + Number(c.on_estimate ?? 0), 0),
+    };
+    return { header, lines, costs };
   });
 }
 
@@ -695,9 +710,10 @@ async function listMembers() {
 }
 
 export async function directorsRoutes(app: FastifyInstance) {
-  // Directors → Dollar hedging and Export interest (their own pages; same directors-only gate)
+  // Directors → Dollar hedging, Export interest and Shipment costing (their own pages; same directors-only gate)
   await hedgingRoutes(app);
   await interestRoutes(app);
+  await costingRoutes(app);
 
   app.get('/directors/dashboard', async (req) => {
     requireDirector(requireCtx(req));
