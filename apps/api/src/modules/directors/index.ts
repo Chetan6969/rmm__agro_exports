@@ -29,6 +29,34 @@ function crossCompany<T>(fn: (tx: DB) => Promise<T>): Promise<T> {
   return fn(adminDb());
 }
 
+/**
+ * An export invoice whose goods have LEFT THE FACTORY: a factory dispatch date on the invoice or on one of
+ * its lots — or it is already shipped (BL / LEO date). Only these count in Outstanding; the rest are shown
+ * as "invoiced, not yet dispatched". `a` is the commercial_invoices alias (a fixed identifier, never input).
+ */
+export function dispatchedSql(a: string) {
+  const t = sql.raw(a);
+  return sql`(${t}.factory_dispatch_date is not null or ${t}.bl_date is not null or ${t}.leo_date is not null
+    or exists (select 1 from shipments sd where sd.commercial_invoice_id = ${t}.id and sd.deleted_at is null and sd.factory_dispatch_date is not null))`;
+}
+
+/**
+ * LATERAL join body giving an invoice's order (proforma invoice): the linked one, else — for a standalone
+ * invoice — the order with the same buyer PO ref (spaces ignored, same company first; a PO can be split
+ * across companies). Use as: `left join lateral ${orderOfInvoiceSql('ci')} pi on true`.
+ */
+export function orderOfInvoiceSql(a: string) {
+  const t = sql.raw(a);
+  return sql`(
+    select p.* from proforma_invoices p
+     where p.deleted_at is null
+       and (p.id = ${t}.proforma_invoice_id
+            or (${t}.proforma_invoice_id is null and nullif(replace(${t}.buyer_po_ref, ' ', ''), '') is not null
+                and upper(replace(p.buyer_po_ref, ' ', '')) = upper(replace(${t}.buyer_po_ref, ' ', ''))))
+     order by (p.id = ${t}.proforma_invoice_id) desc nulls last, (p.company_id = ${t}.company_id) desc, p.document_date desc
+     limit 1)`;
+}
+
 /** Director-facing payments + pipeline board for the active company. */
 async function dashboard(ccy: MisCurrency) {
   if (ccy === 'USD') {
@@ -70,7 +98,7 @@ async function dashboard(ccy: MisCurrency) {
           from commercial_invoices ci
           left join proforma_invoices pi on pi.id = ci.proforma_invoice_id
           left join pay pp on pp.commercial_invoice_id = ci.id
-         where ci.deleted_at is null and ci.status <> 'CANCELLED'
+         where ci.deleted_at is null and ci.status <> 'CANCELLED' and ${dispatchedSql('ci')}
       ),
       sched_sum as (select id, sum(amount) as ssum from sched group by 1),
       recv_items as (
@@ -107,10 +135,19 @@ async function dashboard(ccy: MisCurrency) {
         from recv where pending_native > 0.005
        group by 1`);
 
-    // Overall receivables total invoiced + money already received, in the reporting currency.
+    // Overall: everything invoiced; Outstanding = still unpaid on DISPATCHED invoices only; the unpaid part
+    // of invoices whose goods have not left the factory is reported separately, so
+    // invoiced = received + outstanding + not-yet-dispatched (all in the reporting currency).
+    const disp = dispatchedSql('ci');
     const money = await one(sql`
-      select coalesce(sum(ci.invoice_total * ${ciFx}), 0)::text as invoiced_rpt
-        from commercial_invoices ci where ci.deleted_at is null and ci.status <> 'CANCELLED'`);
+      select coalesce(sum(ci.invoice_total * ${ciFx}), 0)::text as invoiced_rpt,
+             coalesce(sum(case when ${disp} then (ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx} end), 0)::text as outstanding_rpt,
+             coalesce(sum(case when not ${disp} then (ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx} end), 0)::text as not_dispatched_rpt,
+             (count(*) filter (where not ${disp}))::int as not_dispatched_count
+        from commercial_invoices ci
+        left join (select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1) pp
+               on pp.commercial_invoice_id = ci.id
+       where ci.deleted_at is null and ci.status <> 'CANCELLED'`);
     const received = await one(sql`
       select coalesce(sum(p.amount * ${ciFx}), 0)::text as received_rpt
         from payments p join commercial_invoices ci on ci.id = p.commercial_invoice_id
@@ -194,6 +231,10 @@ async function dashboard(ccy: MisCurrency) {
              coalesce((select sum(p.amount * ${ciFx}) from payments p
                         join commercial_invoices ci on ci.id = p.commercial_invoice_id
                         where ci.company_id = c.id and p.deleted_at is null and ci.deleted_at is null and ci.status <> 'CANCELLED'), 0)::float8 as received,
+             coalesce((select sum((ci.invoice_total - coalesce((select sum(p.amount) from payments p
+                                     where p.commercial_invoice_id = ci.id and p.deleted_at is null), 0)) * ${ciFx})
+                         from commercial_invoices ci
+                        where ci.company_id = c.id and ci.deleted_at is null and ci.status <> 'CANCELLED' and ${disp}), 0)::float8 as outstanding,
              coalesce((select sum(s.quantity_mt) from shipments s
                         where s.company_id = c.id and s.status in ('PLANNED', 'IN_PROGRESS')), 0)::float8 as pipeline_mt
         from companies c`))
@@ -201,7 +242,7 @@ async function dashboard(ccy: MisCurrency) {
         company: String(r.company),
         invoiced_rpt: Math.round(Number(r.invoiced) * 100) / 100,
         received_rpt: Math.round(Number(r.received) * 100) / 100,
-        outstanding_rpt: Math.round((Number(r.invoiced) - Number(r.received)) * 100) / 100,
+        outstanding_rpt: Math.round(Number(r.outstanding) * 100) / 100, // dispatched invoices only
         pipeline_mt: Math.round(Number(r.pipeline_mt) * 1000) / 1000,
       }))
       .filter((r) => r.invoiced_rpt > 0.5 || r.received_rpt > 0.5 || r.pipeline_mt > 0.001)
@@ -222,7 +263,15 @@ async function dashboard(ccy: MisCurrency) {
 
     return {
       currency: ccy,
-      receivables: { buckets, invoiced_rpt: money.invoiced_rpt, received_rpt: received.received_rpt, dueList },
+      receivables: {
+        buckets,
+        invoiced_rpt: money.invoiced_rpt,
+        received_rpt: received.received_rpt,
+        outstanding_rpt: money.outstanding_rpt,
+        not_dispatched_rpt: money.not_dispatched_rpt,
+        not_dispatched_count: money.not_dispatched_count,
+        dueList,
+      },
       pipeline,
       unactioned: { total: unactionedTotal, orders: unactioned },
       byCompany,
@@ -251,7 +300,8 @@ async function geo(ccy: MisCurrency) {
     const money = await rows(sql`
       select coalesce(co.name, nullif(ci.destination_country_id_text, ''), 'Other') as country,
              coalesce(sum(ci.invoice_total * ${ciFx}), 0)::float8 as invoiced,
-             coalesce(sum((ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx}), 0)::float8 as pending
+             -- pending receivable counts dispatched invoices only (same rule as Outstanding)
+             coalesce(sum(case when ${dispatchedSql('ci')} then (ci.invoice_total - coalesce(pp.paid, 0)) * ${ciFx} end), 0)::float8 as pending
         from commercial_invoices ci
         left join countries co on co.id = ci.destination_country_id
         left join (select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1) pp
@@ -290,7 +340,7 @@ async function geo(ccy: MisCurrency) {
           left join countries co on co.id = ci.destination_country_id
           left join (select commercial_invoice_id, sum(amount) as paid from payments where deleted_at is null group by 1) pp
                  on pp.commercial_invoice_id = ci.id
-         where ci.deleted_at is null and ci.status <> 'CANCELLED')
+         where ci.deleted_at is null and ci.status <> 'CANCELLED' and ${dispatchedSql('ci')})
       select to_char(greatest(due_date, date_trunc('month', current_date)::date), 'YYYY-MM') as ym,
              country, coalesce(sum(pending_rpt), 0)::float8 as v
         from recv
@@ -489,6 +539,13 @@ async function lifecycle() {
              coalesce(ci.buyer_po_ref, pi.buyer_po_ref) as buyer_po_ref,
              coalesce(cust.name, nullif(ci.buyer_id_text, ''), '-') as buyer,
              ci.total_quantity_mt::text as quantity_mt,
+             -- "Lot 1, 2 / 5,000 MT": this invoice's lot numbers and the order's total quantity
+             (select string_agg(q.lot_no::text, ', ' order by q.lot_no)
+                from (select distinct s4.lot_no from shipments s4
+                       where s4.commercial_invoice_id = ci.id and s4.deleted_at is null) q) as lot_nos,
+             pi.total_quantity_mt::text as order_mt,
+             pi.document_number as order_number,
+             ${dispatchedSql('ci')} as dispatched,
              coalesce(ci.no_of_containers, s.container_count) as container_count,
              ci.invoice_total::text as invoice_amount,
              coalesce(cur.code, '') as currency,
@@ -512,7 +569,7 @@ async function lifecycle() {
              to_char(pp.last_paid, 'YYYY-MM-DD') as received_date
         from commercial_invoices ci
         left join companies comp on comp.id = ci.company_id
-        left join proforma_invoices pi on pi.id = ci.proforma_invoice_id
+        left join lateral ${orderOfInvoiceSql('ci')} pi on true
         left join customers cust on cust.id = ci.buyer_id
         left join currencies cur on cur.id = ci.currency_id
         left join ports pol on pol.id = ci.port_of_loading_id
